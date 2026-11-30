@@ -5,7 +5,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import inspect, text
 
-from . import emails
+from . import emails, sms
 from .config import get_settings
 from .db import Base, engine
 from .demo import seed_demo
@@ -77,5 +77,6 @@ def health() -> dict:
         "ok": True,
         "payments": "mock" if settings.payhero_mock else ("live" if settings.payhero_ready else "off"),
         "email": "on" if emails.enabled() else "off",
+        "sms": "mock" if settings.sms_mock else ("on" if sms.enabled() else "off"),
         "database": "postgres" if settings.sqlalchemy_url.startswith("postgresql") else "sqlite",
     }

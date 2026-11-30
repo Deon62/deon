@@ -10,11 +10,11 @@ from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, 
 from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
-from .. import emails
+from .. import emails, sms
 from ..config import get_settings
 from ..db import get_db
 from ..demo import DEMO_CODE, seed_demo
-from ..models import SECTIONS, Invoice, Payment, Project, ProjectUpdate, Quote, Reminder, TeamMember, unique_emails
+from ..models import SECTIONS, Invoice, Payment, Project, ProjectUpdate, Quote, Reminder, Sms, TeamMember, unique_emails
 from .public import mark_success
 from ..schemas import (
     DefaulterIn,
@@ -33,12 +33,15 @@ from ..schemas import (
     QuoteOut,
     QuoteStatusIn,
     ReminderOut,
+    SmsMessageIn,
+    SmsOut,
+    SmsReminderIn,
     TeamIn,
     TeamOut,
     TeamPatch,
     UpdateIn,
 )
-from ..utils import RateLimit, next_number, random_code
+from ..utils import RateLimit, next_number, normalise_phone, random_code
 
 admin_limit = RateLimit(hits=120, window=60)
 
@@ -70,7 +73,7 @@ def _needs(path: str, method: str) -> set[str] | None:
         return {"money"}
     if part == "clients":
         return {"clients", "emails"}  # the email composer picks from the client list
-    if part in ("quotes", "payments", "reminders", "emails"):
+    if part in ("quotes", "payments", "reminders", "emails", "sms"):
         return {part}
     return set()  # team, email-test
 
@@ -654,6 +657,174 @@ def send_emails(body: EmailIn, request: Request, bg: BackgroundTasks, db: Sessio
                         sent_by=who, body=body.message.strip()))
     db.commit()
     return {"sent": to}
+
+
+# ── SMS (Celcom Africa) ─────────────────────────────────────────────────
+SMS_TEMPLATE = ("Hi {name}, a reminder that {amount} on invoice {invoice} is {due}. "
+                "Pay with M-Pesa: {link} - Deon")
+
+
+def _phone_book(db: Session) -> dict[str, str]:
+    """Best known phone for each email: from invoices, quotes and M-Pesa payments (newest wins)."""
+    book: dict[str, str] = {}
+    rows = [(i.client_email, i.client_phone, i.created_at) for i in db.scalars(select(Invoice)).all()]
+    rows += [(q.email, q.phone, q.created_at) for q in db.scalars(select(Quote)).all()]
+    rows += [(p.email, p.phone, p.created_at) for p in db.scalars(select(Payment).where(Payment.status == "success")).all()]
+    for email, phone, _ in sorted(rows, key=lambda r: _aware(r[2])):
+        if email and (ph := normalise_phone(phone or "")):
+            book[email.strip().lower()] = ph
+    return book
+
+
+def _invoice_phone(inv: Invoice, book: dict[str, str]) -> str:
+    """The invoice's phone, else whoever paid it by M-Pesa, else the client's phone from elsewhere."""
+    if ph := normalise_phone(inv.client_phone or ""):
+        return ph
+    for p in sorted(inv.payments, key=lambda p: _aware(p.created_at), reverse=True):
+        if p.status == "success" and (ph := normalise_phone(p.phone or "")):
+            return ph
+    for e in inv.recipients:
+        if ph := book.get(e.lower()):
+            return ph
+    return ""
+
+
+def _first(name: str) -> str:
+    return (name or "").strip().split(" ")[0] or "there"
+
+
+def _due_words(inv: Invoice) -> str:
+    if not inv.due_date:
+        return "due now"
+    when = f"{inv.due_date.day} {inv.due_date.strftime('%b')}"
+    return f"overdue since {when}" if inv.due_date < date.today() else f"due by {when}"
+
+
+def _sms_text(template: str, inv: Invoice) -> str:
+    fields = {"name": _first(inv.client_name), "amount": f"KES {inv.due_now:,}", "balance": f"KES {inv.balance:,}",
+              "invoice": inv.number, "due": _due_words(inv), "link": f"{get_settings().site_url}/pay?inv={inv.number}"}
+    for k, v in fields.items():
+        template = template.replace("{" + k + "}", v)
+    return template.strip()
+
+
+def _sms_needs_on() -> None:
+    if not sms.enabled():
+        raise HTTPException(503, "SMS is off: set CELCOM_API_KEY, CELCOM_PARTNER_ID and CELCOM_SENDER_ID on the server.")
+
+
+@router.get("/sms")
+def sms_info(db: Session = Depends(get_db)) -> dict:
+    s = get_settings()
+    history = db.scalars(select(Sms).order_by(Sms.created_at.desc()).limit(200)).all()
+    return {"enabled": sms.enabled(), "mock": s.sms_mock, "sender": s.celcom_sender_id, "template": SMS_TEMPLATE,
+            "history": [SmsOut.model_validate(m).model_dump(mode="json") for m in history]}
+
+
+@router.get("/sms/balance")
+async def sms_balance() -> dict:
+    return {"balance": await sms.balance()}
+
+
+@router.get("/sms/reminders")
+def sms_reminder_list(db: Session = Depends(get_db)) -> list[dict]:
+    """Every invoice with money pending, with the phone number a reminder would go to."""
+    book = _phone_book(db)
+    rows = db.scalars(select(Invoice).options(selectinload(Invoice.payments), selectinload(Invoice.project))).all()
+    out = []
+    for inv in rows:
+        if not inv.balance or (inv.project and inv.project.code == DEMO_CODE):
+            continue
+        out.append({"number": inv.number, "client_name": inv.client_name, "phone": _invoice_phone(inv, book),
+                    "balance": inv.balance, "due_now": inv.due_now, "requested": inv.requested,
+                    "due_date": inv.due_date.isoformat() if inv.due_date else None, "defaulter": inv.defaulter,
+                    "reminded_at": _aware(inv.reminded_at).isoformat() if inv.reminded_at else None,
+                    "project_code": inv.project.code if inv.project else None,
+                    "due_words": _due_words(inv), "link": f"{get_settings().site_url}/pay?inv={inv.number}"})
+    return sorted(out, key=lambda r: (not r["defaulter"], r["due_date"] or "9999"))
+
+
+@router.post("/sms/preview")
+def sms_preview(body: SmsReminderIn, db: Session = Depends(get_db)) -> dict:
+    inv = db.scalar(select(Invoice).where(Invoice.number == body.invoices[0].number.upper())
+                    .options(selectinload(Invoice.payments)))
+    if not inv:
+        raise HTTPException(404, "Invoice not found.")
+    text = _sms_text(body.template, inv)
+    return {"text": text, "chars": len(text), "segments": sms.segments(text)}
+
+
+@router.post("/sms/reminders")
+async def send_sms_reminders(body: SmsReminderIn, request: Request, db: Session = Depends(get_db)) -> dict:
+    """Text a payment reminder for each invoice: what's due now, when, and the pay link."""
+    _sms_needs_on()
+    who = request.state.actor.name
+    want = {i.number.strip().upper(): i.phone for i in body.invoices}
+    rows = db.scalars(select(Invoice).where(Invoice.number.in_(want))
+                      .options(selectinload(Invoice.payments), selectinload(Invoice.project))).all()
+    book = _phone_book(db)
+    jobs, skipped = [], []
+    for inv in rows:
+        typed = want[inv.number].strip()
+        phone = normalise_phone(typed) if typed else _invoice_phone(inv, book)
+        if not inv.balance or not phone:
+            skipped.append({"number": inv.number, "error": "Paid in full." if not inv.balance else
+                            "Not a valid Safaricom/Airtel number." if typed else "No phone number."})
+            continue
+        if typed and normalise_phone(inv.client_phone or "") != phone:
+            inv.client_phone = phone  # remember it (or the correction) for next time
+        jobs.append((inv, phone, _sms_text(body.template, inv)))
+    results = await sms.send_many([(ph, text) for _, ph, text in jobs])
+    sent, failed = [], []
+    for (inv, phone, text), (ok, mid, err) in zip(jobs, results):
+        db.add(Sms(kind="payment", phone=phone, name=inv.client_name, message=text, invoice_number=inv.number,
+                   status="sent" if ok else "failed", error=err, message_id=mid, sent_by=who))
+        if ok:
+            inv.reminded_at = datetime.now(timezone.utc)
+            sent.append(inv.number)
+        else:
+            failed.append({"number": inv.number, "error": err})
+    db.commit()
+    skipped += [{"number": n, "error": "Invoice not found."} for n in sorted(set(want) - {i.number for i in rows})]
+    return {"sent": sent, "failed": failed, "skipped": skipped}
+
+
+@router.get("/sms/contacts")
+def sms_contacts(db: Session = Depends(get_db)) -> list[dict]:
+    """Clients with a phone number we know, for writing your own SMS."""
+    phones = _phone_book(db)
+    out = []
+    for c in _client_book(db).values():
+        ph = normalise_phone(c["phone"] or "") or phones.get(c["email"].lower())
+        if ph:
+            out.append({"name": c["name"] or c["email"].split("@")[0], "phone": ph, "email": c["email"],
+                        "owing": c["balance"] > 0, "active": any(p["status"] == "active" for p in c["projects"])})
+    return sorted(out, key=lambda c: c["name"].lower())
+
+
+@router.post("/sms/messages")
+async def send_sms_messages(body: SmsMessageIn, request: Request, db: Session = Depends(get_db)) -> dict:
+    """Your own text to any numbers. {name} becomes each person's first name."""
+    _sms_needs_on()
+    who = request.state.actor.name
+    jobs, bad, seen = [], [], set()
+    for t in body.to:
+        ph = normalise_phone(t.phone)
+        if not ph:
+            bad.append(t.phone)
+        elif ph not in seen:
+            seen.add(ph)
+            jobs.append((ph, t.name.strip(), body.message.replace("{name}", _first(t.name)).strip()))
+    if not jobs:
+        raise HTTPException(422, "None of those are valid Kenyan mobile numbers.")
+    results = await sms.send_many([(ph, text) for ph, _, text in jobs])
+    sent, failed = [], []
+    for (ph, name, text), (ok, mid, err) in zip(jobs, results):
+        db.add(Sms(kind="message", phone=ph, name=name, message=text, status="sent" if ok else "failed",
+                   error=err, message_id=mid, sent_by=who))
+        (sent if ok else failed).append(ph if ok else {"phone": ph, "error": err})
+    db.commit()
+    return {"sent": sent, "failed": failed, "invalid": bad}
 
 
 # ── Team (owner only) ───────────────────────────────────────────────────

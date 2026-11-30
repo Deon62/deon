@@ -20,11 +20,21 @@ Use the Session pooler, not the "Direct connection": the direct host is IPv6-onl
 
 Emails sent: quote received (client + you), project started with tracking code, progress updates (toggle per update), invoice with a Pay button (toggle), payment receipt (client + you).
 
+## SMS: Celcom Africa
+
+1. In your Celcom Africa account, click **GET API KEY & PARTNER ID**.
+2. On Render set `CELCOM_API_KEY`, `CELCOM_PARTNER_ID`, and `CELCOM_SENDER_ID` (your approved sender ID, exactly as Celcom shows it).
+3. Open `/admin#sms`. The SMS page lists everyone with money pending and the number a reminder goes to (from the invoice,
+   their M-Pesa payments, or their quote). Pick clients, edit the message, send. Each SMS is logged with its result.
+
+Locally, `SMS_MOCK=true` logs texts instead of sending them.
+
 ## Deploy on Render
 
 The service runs at https://deon-api.onrender.com from `render.yaml` (root dir `backend`). Environment variables:
 `DATABASE_URL`, `ADMIN_KEY`, `PAYHERO_API_USERNAME`, `PAYHERO_API_PASSWORD`, `PAYHERO_CHANNEL_ID`, `PAYHERO_CALLBACK_SECRET`,
-`RESEND_API_KEY`, `EMAIL_FROM`, `PUBLIC_API_URL`, `CORS_ORIGINS`. `/health` shows whether payments, email and Postgres are on.
+`RESEND_API_KEY`, `EMAIL_FROM`, `CELCOM_API_KEY`, `CELCOM_PARTNER_ID`, `CELCOM_SENDER_ID`, `PUBLIC_API_URL`, `CORS_ORIGINS`.
+`/health` shows whether payments, email, SMS and Postgres are on.
 
 A sample project is created on boot so anyone can try the tracker: code `DO-DEMO01`, email `demo@deon.ardena.co.ke`
 (or just open `/track?demo=1`). Set `SEED_DEMO=false` to stop that.

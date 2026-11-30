@@ -280,7 +280,7 @@ class TrackOut(BaseModel):
 
 
 # ── Team ────────────────────────────────────────────────────────────────
-Section = Literal["clients", "projects", "money", "quotes", "payments", "reminders", "emails"]
+Section = Literal["clients", "projects", "money", "quotes", "payments", "reminders", "emails", "sms"]
 
 
 class TeamIn(BaseModel):
@@ -340,4 +340,38 @@ class ReminderOut(Out):
     client_name: str
     sent_by: str
     body: str = ""
+    created_at: datetime
+
+
+# ── SMS ─────────────────────────────────────────────────────────────────
+class SmsReminderItem(BaseModel):
+    number: str = Field(max_length=20)
+    phone: str = Field("", max_length=20)  # blank = the number we already have for this client
+
+
+class SmsReminderIn(BaseModel):
+    invoices: list[SmsReminderItem] = Field(min_length=1, max_length=100)
+    # Placeholders: {name} {amount} {balance} {invoice} {due} {link}
+    template: str = Field(min_length=1, max_length=640)
+
+
+class SmsTo(BaseModel):
+    phone: str = Field(max_length=20)
+    name: str = Field("", max_length=120)
+
+
+class SmsMessageIn(BaseModel):
+    to: list[SmsTo] = Field(min_length=1, max_length=200)
+    message: str = Field(min_length=1, max_length=640)  # {name} becomes their first name
+
+
+class SmsOut(Out):
+    kind: str
+    phone: str
+    name: str
+    message: str
+    invoice_number: str | None
+    status: str
+    error: str
+    sent_by: str
     created_at: datetime

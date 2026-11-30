@@ -219,6 +219,7 @@ SECTIONS: dict[str, str] = {
     "payments": "Payments",
     "reminders": "Reminders",
     "emails": "Emails",
+    "sms": "SMS",
 }
 
 
@@ -252,4 +253,22 @@ class Reminder(Base):
     client_name: Mapped[str] = mapped_column(String(120), default="")
     sent_by: Mapped[str] = mapped_column(String(120), default="")
     body: Mapped[str] = mapped_column(Text, default="", server_default="")  # what you wrote (custom emails)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class Sms(Base):
+    """One text message sent from the admin through Celcom Africa."""
+
+    __tablename__ = "sms"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    kind: Mapped[str] = mapped_column(String(20))  # payment (reminder) or message
+    phone: Mapped[str] = mapped_column(String(20), index=True)  # 2547XXXXXXXX
+    name: Mapped[str] = mapped_column(String(120), default="")
+    message: Mapped[str] = mapped_column(Text)
+    invoice_number: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    status: Mapped[str] = mapped_column(String(12), default="sent")  # sent, failed
+    error: Mapped[str] = mapped_column(String(300), default="")
+    message_id: Mapped[str] = mapped_column(String(64), default="")  # Celcom's id, for delivery reports
+    sent_by: Mapped[str] = mapped_column(String(120), default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)

@@ -46,6 +46,15 @@ class Settings(BaseSettings):
     # The website, for links in emails.
     site_url: str = "https://deon.ardena.co.ke"
 
+    # SMS via Celcom Africa (https://celcomafrica.com). API key and partner ID are under
+    # "GET API KEY & PARTNER ID" in your Celcom account; the sender ID is the approved name SMS come from.
+    celcom_api_key: str = ""
+    celcom_partner_id: str = ""
+    celcom_sender_id: str = ""
+    celcom_base_url: str = "https://isms.celcomafrica.com/api/services"
+    # Log SMS instead of sending them (local testing only).
+    sms_mock: bool = False
+
     # Keep a sample project (code DO-DEMO01, email demo@deon.ardena.co.ke) for showing off /track.
     seed_demo: bool = True
 
@@ -61,6 +70,10 @@ class Settings(BaseSettings):
     @property
     def origins(self) -> list[str]:
         return [o.strip().rstrip("/") for o in self.cors_origins.split(",") if o.strip()]
+
+    @property
+    def sms_ready(self) -> bool:
+        return bool(self.celcom_api_key and self.celcom_partner_id and self.celcom_sender_id)
 
     @property
     def payhero_ready(self) -> bool:

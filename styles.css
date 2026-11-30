@@ -990,3 +990,20 @@ button.adm-stat:hover { border-color: var(--ink); }
 .pending-amount span { font-size: 11px; font-weight: 600; letter-spacing: 0.18em; text-transform: uppercase; color: var(--green-deep); }
 .pending-amount strong { font-size: 30px; font-weight: 400; letter-spacing: -0.03em; color: var(--ink); }
 .pending-amount em { font-style: normal; font-size: 13px; color: var(--muted); }
+
+/* ── SMS ── */
+.sms-row { grid-template-columns: 20px minmax(0, 1fr) 160px 120px; cursor: default; }
+.sms-row input.sms-phone { width: 100%; padding: 8px 10px; font-size: 13px; border: 1px solid var(--border); border-radius: 8px; background: #fff; font-family: inherit; }
+.sms-row input.sms-phone.bad { border-color: var(--red); }
+.sms-row input.sms-phone::placeholder { color: var(--red); opacity: 0.7; }
+.sms-preview { padding: 14px 16px; border-radius: 14px 14px 14px 4px; background: var(--soft); font-size: 14px; line-height: 1.5; white-space: pre-wrap; word-break: break-word; max-width: 520px; }
+.sms-preview small { display: block; margin-top: 8px; font-size: 12px; color: var(--muted); }
+.sms-tags { font-family: var(--font-mono); font-size: 12px; }
+.sms-hist { display: grid; gap: 4px; padding: 12px 0; border-bottom: 1px solid var(--border); font-size: 14px; }
+.sms-hist:last-child { border-bottom: 0; }
+.sms-hist-top { display: flex; justify-content: space-between; gap: 12px; }
+.sms-hist p { margin: 0; color: var(--muted); font-size: 13px; }
+@media (max-width: 720px) {
+  .sms-row { grid-template-columns: 20px minmax(0, 1fr) 130px; }
+  .sms-row .sms-amt { display: none !important; }
+}

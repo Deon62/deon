@@ -13,6 +13,7 @@ const ICON = {
   quotes: '<path d="M4 4h16v12H8l-4 4z"/>',
   payments: '<path d="M5 12.5l4.5 4.5L19 7.5"/>',
   clients: '<circle cx="12" cy="8" r="3.6"/><path d="M4.5 20.5c.8-4 3.8-6.2 7.5-6.2s6.7 2.2 7.5 6.2"/>',
+  sms: '<path d="M4 5h16v11H9l-5 4z"/><path d="M8 9.5h8M8 12.5h5"/>',
   emails: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3.5 6.5l8.5 6.5 8.5-6.5"/>',
   team: '<circle cx="9" cy="8" r="3.2"/><path d="M3 20c.6-3.4 3-5.2 6-5.2s5.4 1.8 6 5.2"/><path d="M16 5.2a3 3 0 0 1 0 5.6M18 14.8c1.6.7 2.6 2.4 3 5.2"/>',
 };
@@ -26,6 +27,7 @@ const ADMIN_NAV = [
   ['invoice', 'Invoice builder', 'money', '/invoice'],
   ['reminders', 'Reminders', 'reminders'],
   ['emails', 'Emails', 'emails'],
+  ['sms', 'SMS', 'sms'],
   ['quotes', 'Quotes', 'quotes'],
   ['payments', 'Payments', 'payments'],
   ['team', 'Team', 'owner'],

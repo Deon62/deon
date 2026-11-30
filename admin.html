@@ -223,6 +223,37 @@
         </div>
       </section>
 
+      <!-- SMS -->
+      <section class="adm-view" data-pane="sms" hidden>
+        <div class="adm-note" id="smsOff" hidden></div>
+        <div class="adm-box">
+          <div class="adm-box-head"><h2>Payment reminders by SMS</h2><div class="adm-toolbar tight"><span class="adm-pill" id="smsBal" hidden></span><div id="smsFilter"></div></div></div>
+          <p class="muted adm-small">Each client gets a text<span id="smsSender"></span> with what's due and a link to pay with M-Pesa. Fix or add a number in its box; it's saved for next time.</p>
+          <div id="smsList" class="rem-list"></div>
+          <div class="rem-send" id="smsSend" hidden>
+            <div class="field"><label for="sms-tpl">Message</label><textarea id="sms-tpl" maxlength="640" style="min-height:84px"></textarea>
+              <p class="field-hint">Filled in for each client: <span class="sms-tags">{name} {amount} {due} {invoice} {link} {balance}</span> · <button type="button" class="adm-link" id="smsTplReset">Reset to default</button></p></div>
+            <div class="sms-preview" id="smsPreview"></div>
+            <div class="rem-send-row"><span class="muted" id="smsPicked"></span><button type="button" class="btn btn-ink btn-sm" id="smsGo">Send SMS</button></div>
+          </div>
+        </div>
+        <div class="adm-split" style="margin-top:20px">
+          <form class="adm-box form" id="smsForm" novalidate>
+            <div class="adm-box-head"><h2>Send an SMS</h2></div>
+            <p class="muted adm-small">Your own text to clients or any Kenyan mobile number.</p>
+            <div class="field"><label for="sms-to">To <span class="opt">(numbers, separated with commas or new lines)</span></label><textarea id="sms-to" name="to" style="min-height:64px" placeholder="0712 345 678, 0733 000 111"></textarea>
+              <div class="rcpt-quick"><span class="muted">Add</span><button type="button" class="adm-link" data-sms-add="owing">Clients who owe</button><button type="button" class="adm-link" data-sms-add="active">Active clients</button><button type="button" class="adm-link" data-sms-add="all">Everyone with a number</button></div>
+              <p class="field-hint" id="smsToHint"></p></div>
+            <div class="field"><label for="sms-msg">Message</label><textarea id="sms-msg" name="message" maxlength="640" placeholder="Hi {name}, the office is closed on Friday. Talk Monday. - Deon"></textarea><p class="field-hint" id="smsMsgHint">{name} becomes their first name.</p></div>
+            <button class="btn btn-ink btn-full" type="submit">Send SMS</button>
+          </form>
+          <div class="adm-box">
+            <div class="adm-box-head"><h2>Sent</h2></div>
+            <div id="smsHistory"></div>
+          </div>
+        </div>
+      </section>
+
       <!-- QUOTES -->
       <section class="adm-view" data-pane="quotes" hidden>
         <div class="adm-toolbar"><div id="quoteFilter"></div></div>
@@ -371,9 +402,9 @@
     $('#today').textContent = new Date().toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' });
 
     /* ── Views ── */
-    const TITLES = { overview: 'Overview', clients: 'Clients', emails: 'Emails', projects: 'Projects', money: 'Pending amounts', reminders: 'Reminders', quotes: 'Quote requests', payments: 'Payments', team: 'Team' };
-    const NEED = { overview: null, clients: 'clients', emails: 'emails', projects: 'projects', money: 'money', reminders: 'reminders', quotes: 'quotes', payments: 'payments', team: 'owner' };
-    const loaders = { overview: () => loadOverview(), clients: () => loadClients(), emails: () => loadEmails(), projects: () => loadProjects(), money: () => loadMoney(), reminders: () => loadReminders(), quotes: () => loadQuotes(), payments: () => loadPayments(), team: () => loadTeam() };
+    const TITLES = { overview: 'Overview', clients: 'Clients', emails: 'Emails', sms: 'SMS', projects: 'Projects', money: 'Pending amounts', reminders: 'Reminders', quotes: 'Quote requests', payments: 'Payments', team: 'Team' };
+    const NEED = { overview: null, clients: 'clients', emails: 'emails', sms: 'sms', projects: 'projects', money: 'money', reminders: 'reminders', quotes: 'quotes', payments: 'payments', team: 'owner' };
+    const loaders = { overview: () => loadOverview(), clients: () => loadClients(), emails: () => loadEmails(), sms: () => loadSms(), projects: () => loadProjects(), money: () => loadMoney(), reminders: () => loadReminders(), quotes: () => loadQuotes(), payments: () => loadPayments(), team: () => loadTeam() };
     const go = (v) => {
       if (!TITLES[v] || !Admin.can(NEED[v])) v = 'overview';
       view = v;
@@ -691,6 +722,7 @@
         <div class="adm-actions">
           ${i.balance ? `<button type="button" class="adm-link" data-act="send">Email invoice</button>
           ${Admin.can('reminders') ? '<button type="button" class="adm-link" data-act="remind">Send reminder</button>' : ''}
+          ${Admin.can('sms') ? '<button type="button" class="adm-link" data-act="sms">SMS reminder</button>' : ''}
           <button type="button" class="adm-link" data-copy="${esc(payLink(i.number))}">Copy pay link</button>
           <button type="button" class="adm-link" data-act="record">Record a payment</button>
           ${isDefaulter(i) ? '<button type="button" class="adm-link" data-act="undefault">Clear defaulter</button>' : daysLate(i) >= LONG ? '' : '<button type="button" class="adm-link" data-act="default">Mark as defaulter</button>'}` : ''}
@@ -777,6 +809,7 @@
         return;
       }
       if (btn.dataset.act === 'remind') { if (await remindOne(inv)) loadMoney(); return; }
+      if (btn.dataset.act === 'sms') { smsPicked.clear(); smsPicked.add(inv.number); smsView = 'all'; smsFilter.set('all'); go('sms'); return; }
       if (btn.dataset.act === 'undefault') {
         if (!await confirmUI({ title: `Clear ${inv.client_name} as a defaulter?`, text: `${esc(inv.number)} goes back to a normal pending amount.`, ok: 'Clear' })) return;
         try { await A(`/api/admin/invoices/${encodeURIComponent(inv.number)}/defaulter`, { method: 'PUT', body: { defaulter: false } }); toast('Cleared'); loadMoney(); }
@@ -1146,6 +1179,139 @@
     const loadPayments = async () => {
       payments = await A('/api/admin/payments').catch((e) => (toast(e.message), []));
       renderPayments();
+    };
+
+    /* ── SMS ── */
+    const SMS_PHONE = (v) => { const d = String(v || '').replace(/\D/g, ''); const m = d.match(/^(?:254|0)?([17]\d{8})$/); return m ? '254' + m[1] : null; };
+    const showPhone = (p) => p ? '0' + p.slice(3).replace(/(\d{3})(\d{3})(\d{3})/, '$1 $2 $3') : '';
+    /* Billed parts: 160 characters (153 each when split), or 70 (67) if it has emoji or other special characters. */
+    const smsParts = (t) => { const uni = /[^\x00-\x7F£¥èéùìòÇØøÅåÄÖÑÜ§äöñüà€]/.test(t), one = uni ? 70 : 160, many = uni ? 67 : 153; return t.length <= one ? 1 : Math.ceil(t.length / many); };
+    const partsText = (t) => { const n = smsParts(t); return `${t.length} characters · ${n} SMS${n > 1 ? ' each' : ''}`; };
+    let smsInfo = null, smsRows = [], smsContacts = [], smsView = 'overdue';
+    const smsPicked = new Set(), smsPhones = {};
+    const fillSms = (tpl, r) => tpl.replace(/\{(name|amount|balance|invoice|due|link)\}/g, (_, k) => ({
+      name: (r.client_name || '').trim().split(' ')[0] || 'there', amount: kes(r.due_now), balance: kes(r.balance),
+      invoice: r.number, due: r.due_words, link: r.link })[k]).trim();
+    const smsTpl = $('#sms-tpl');
+    const smsLate = (r) => r.due_date && new Date(r.due_date + 'T00:00') < new Date(new Date().toDateString());
+    const SMS_FILTERS = { overdue: ['Overdue', smsLate], defaulters: ['Defaulters', (r) => r.defaulter], all: ['All pending', () => true], never: ['Never reminded', (r) => !r.reminded_at] };
+    const smsFilter = dropdown($('#smsFilter'), { label: 'Show', value: 'overdue', options: [{ value: 'overdue', label: 'Overdue' }], onChange: (v) => { smsView = v; renderSms(); } });
+    const rowPhone = (r) => smsPhones[r.number] ?? showPhone(r.phone);
+    const renderSmsPreview = () => {
+      const list = smsRows.filter((r) => smsPicked.has(r.number));
+      const r = list[0] || smsRows[0];
+      const text = r ? fillSms(smsTpl.value, r) : '';
+      $('#smsPreview').innerHTML = r ? `${esc(text)}<small>Preview for ${esc(r.client_name)} · ${partsText(text)}</small>` : '';
+      const ready = list.filter((x) => SMS_PHONE(rowPhone(x)));
+      $('#smsPicked').textContent = list.length ? `${list.length} selected${ready.length < list.length ? ` · ${list.length - ready.length} without a valid number` : ''} · ${kes(list.reduce((a, x) => a + x.due_now, 0))}` : 'Pick who to text';
+      $('#smsGo').disabled = !ready.length || !smsInfo?.enabled;
+      $('#smsGo').textContent = ready.length > 1 ? `Send ${ready.length} SMS` : 'Send SMS';
+    };
+    const renderSms = () => {
+      smsFilter.update(Object.entries(SMS_FILTERS).map(([k, [label, fn]]) => ({ value: k, label, count: smsRows.filter(fn).length })));
+      const list = smsRows.filter(SMS_FILTERS[smsView][1]);
+      $('#smsList').innerHTML = list.length ? `
+        <label class="rem-row rem-all"><input type="checkbox" id="smsAll" ${list.every((r) => smsPicked.has(r.number)) ? 'checked' : ''} /><span>Select all ${list.length}</span></label>`
+        + list.map((r) => `
+        <div class="rem-row sms-row${smsPicked.has(r.number) ? ' on' : ''}${r.defaulter ? ' is-defaulter' : ''}" data-n="${esc(r.number)}">
+          <input type="checkbox" value="${esc(r.number)}" aria-label="Text ${esc(r.client_name)}" ${smsPicked.has(r.number) ? 'checked' : ''} />
+          <div><strong>${esc(r.client_name)}</strong><span class="muted"><span class="mono">${esc(r.number)}</span> · ${r.reminded_at ? 'reminded ' + ago(r.reminded_at) : 'not reminded yet'}</span></div>
+          <input class="sms-phone${rowPhone(r) && !SMS_PHONE(rowPhone(r)) ? ' bad' : ''}" value="${esc(rowPhone(r))}" placeholder="Add phone" inputmode="tel" aria-label="Phone for ${esc(r.client_name)}" />
+          <div class="adm-right sms-amt"><strong>${kes(r.due_now)}</strong><span class="${r.defaulter ? 'adm-wine' : smsLate(r) ? 'adm-red' : 'muted'}">${r.requested ? `of ${kes(r.balance)}` : r.due_words}</span></div>
+        </div>`).join('')
+        : empty(smsView === 'overdue' ? 'Nothing overdue. Nice.' : smsView === 'defaulters' ? 'No defaulters.' : smsView === 'never' ? 'Everyone pending has had a reminder.' : 'Nothing pending. Everyone is paid up.');
+      $('#smsSend').hidden = !smsRows.length;
+      renderSmsPreview();
+    };
+    $('#smsList').addEventListener('change', (e) => {
+      if (e.target.id === 'smsAll') { $$('#smsList .sms-row input[type=checkbox]').forEach((c) => e.target.checked ? smsPicked.add(c.value) : smsPicked.delete(c.value)); return renderSms(); }
+      if (e.target.type === 'checkbox') { e.target.checked ? smsPicked.add(e.target.value) : smsPicked.delete(e.target.value); return renderSms(); }
+    });
+    $('#smsList').addEventListener('input', (e) => {
+      if (!e.target.matches('.sms-phone')) return;
+      const n = e.target.closest('.sms-row').dataset.n;
+      smsPhones[n] = e.target.value;
+      e.target.classList.toggle('bad', !!e.target.value.trim() && !SMS_PHONE(e.target.value));
+      if (SMS_PHONE(e.target.value) && !smsPicked.has(n)) { smsPicked.add(n); e.target.closest('.sms-row').classList.add('on'); e.target.closest('.sms-row').querySelector('input[type=checkbox]').checked = true; }
+      renderSmsPreview();
+    });
+    smsTpl.addEventListener('input', () => { localStorage.setItem('deon.smsTpl', smsTpl.value); renderSmsPreview(); });
+    $('#smsTplReset').addEventListener('click', () => { smsTpl.value = smsInfo?.template || ''; localStorage.removeItem('deon.smsTpl'); renderSmsPreview(); });
+    $('#smsGo').addEventListener('click', async () => {
+      const list = smsRows.filter((r) => smsPicked.has(r.number) && SMS_PHONE(rowPhone(r)));
+      if (!smsTpl.value.trim()) return toast('Write the message first');
+      const n = list.length, parts = list.reduce((a, r) => a + smsParts(fillSms(smsTpl.value, r)), 0);
+      if (!await confirmUI({ title: `Send ${n} SMS?`, text: `Each client gets their own text with what's due and the pay link. Uses about ${parts} SMS credit${parts === 1 ? '' : 's'}.`, ok: 'Send' })) return;
+      $('#smsGo').disabled = true;
+      try {
+        const r = await A('/api/admin/sms/reminders', { method: 'POST', body: { template: smsTpl.value.trim(),
+          invoices: list.map((x) => ({ number: x.number, phone: smsPhones[x.number] !== undefined ? smsPhones[x.number] : '' })) } });
+        const bad = [...r.failed, ...r.skipped];
+        toast(`Sent ${r.sent.length} SMS${bad.length ? ` · ${bad.length} not sent: ${bad[0].error}` : ''}`);
+        r.sent.forEach((x) => { smsPicked.delete(x); delete smsPhones[x]; });
+        loadSms();
+      } catch (err) { toast(err.message); $('#smsGo').disabled = false; }
+    });
+    /* Your own SMS */
+    const sf = $('#smsForm');
+    const parseNumbers = () => sf.to.value.split(/[,;\n]+/).map((x) => x.trim()).filter(Boolean);
+    const syncSmsForm = () => {
+      const nums = parseNumbers(), ok = nums.filter(SMS_PHONE), bad = nums.length - ok.length;
+      $('#smsToHint').innerHTML = nums.length ? `${new Set(ok.map(SMS_PHONE)).size} number${ok.length === 1 ? '' : 's'}${bad ? ` · <span class="adm-red">${bad} not valid</span>` : ''}` : '';
+      const t = sf.message.value.replace(/\{name\}/g, 'Wanjiru');
+      $('#smsMsgHint').textContent = t.trim() ? `{name} becomes their first name · ${partsText(t)}` : '{name} becomes their first name.';
+    };
+    sf.addEventListener('input', syncSmsForm);
+    document.addEventListener('click', (e) => {
+      const b = e.target.closest('[data-sms-add]'); if (!b) return;
+      const k = b.dataset.smsAdd, have = new Set(parseNumbers().map(SMS_PHONE).filter(Boolean));
+      const add = smsContacts.filter((c) => (k === 'all' || (k === 'owing' ? c.owing : c.active)) && !have.has(c.phone)).map((c) => showPhone(c.phone));
+      if (!add.length) return toast(smsContacts.length ? 'Nobody new to add' : 'No client phone numbers yet');
+      sf.to.value = [...parseNumbers(), ...add].join(', '); syncSmsForm();
+    });
+    sf.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const nums = [...new Set(parseNumbers().map(SMS_PHONE).filter(Boolean))];
+      let ok = true;
+      [['to', nums.length > 0], ['message', !!sf.message.value.trim()]].forEach(([n, good]) => { sf[n].closest('.field').classList.toggle('invalid', !good); ok = ok && good; });
+      if (!ok) return;
+      const names = Object.fromEntries(smsContacts.map((c) => [c.phone, c.name]));
+      if (!await confirmUI({ title: `Send to ${nums.length} number${nums.length === 1 ? '' : 's'}?`, text: esc(sf.message.value.trim().slice(0, 200)), ok: 'Send SMS' })) return;
+      const btn = sf.querySelector('button[type=submit]'); btn.disabled = true;
+      try {
+        const r = await A('/api/admin/sms/messages', { method: 'POST', body: { message: sf.message.value.trim(), to: nums.map((p) => ({ phone: p, name: names[p] || '' })) } });
+        toast(`Sent ${r.sent.length} SMS${r.failed.length ? ` · ${r.failed.length} failed: ${r.failed[0].error}` : ''}`);
+        if (r.sent.length) { sf.reset(); syncSmsForm(); }
+        loadSms();
+      } catch (err) { toast(err.message); }
+      finally { btn.disabled = false; }
+    });
+    const renderSmsHistory = () => {
+      const h = smsInfo?.history || [];
+      $('#smsHistory').innerHTML = h.length ? h.slice(0, 40).map((m) => `
+        <div class="sms-hist">
+          <div class="sms-hist-top"><strong>${esc(m.name || showPhone(m.phone))}${m.name ? ` <span class="muted mono">${esc(showPhone(m.phone))}</span>` : ''}</strong>
+            <span class="adm-tag ${m.status === 'sent' ? 'success' : ''}">${m.status === 'sent' ? (m.kind === 'payment' ? 'Reminder' : 'Sent') : 'Failed'}</span></div>
+          <p>${esc(m.message)}</p>
+          <p>${ago(m.created_at)}${m.sent_by ? ' · ' + esc(m.sent_by) : ''}${m.error ? ` · <span class="adm-red">${esc(m.error)}</span>` : ''}</p>
+        </div>`).join('') : empty('No SMS sent yet.');
+    };
+    const loadSms = async () => {
+      const [info, rows, contacts] = await Promise.all([
+        A('/api/admin/sms').catch((e) => (toast(e.message), null)),
+        A('/api/admin/sms/reminders').catch(() => []),
+        A('/api/admin/sms/contacts').catch(() => []),
+      ]);
+      smsInfo = info; smsRows = rows; smsContacts = contacts;
+      if (!smsTpl.value) smsTpl.value = localStorage.getItem('deon.smsTpl') || info?.template || '';
+      $('#smsOff').hidden = !info || info.enabled && !info.mock;
+      $('#smsOff').innerHTML = !info ? '' : !info.enabled ? 'SMS is off. Add <span class="mono">CELCOM_API_KEY</span>, <span class="mono">CELCOM_PARTNER_ID</span> and <span class="mono">CELCOM_SENDER_ID</span> to the server, then redeploy.'
+        : 'Test mode: SMS are logged on the server, not sent. Remove <span class="mono">SMS_MOCK</span> to send for real.';
+      $('#smsSender').innerHTML = info?.sender ? ` from <strong>${esc(info.sender)}</strong>` : '';
+      // A row picked from Pending amounts that isn't overdue: show everything so it's visible.
+      if (smsView === 'overdue' && [...smsPicked].some((n) => rows.some((r) => r.number === n && !smsLate(r)))) { smsView = 'all'; smsFilter.set('all'); }
+      renderSms(); renderSmsHistory(); syncSmsForm();
+      if (info?.enabled && !info.mock) A('/api/admin/sms/balance').then((b) => { $('#smsBal').hidden = !b.balance; $('#smsBal').textContent = `Credit ${b.balance}`; }).catch(() => {});
     };
 
     /* ── Team ── */

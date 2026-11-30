@@ -41,4 +41,11 @@ services:
         value: ceo@ardena.co.ke
       - key: SITE_URL
         value: https://deon.ardena.co.ke
+      # Celcom Africa SMS: API key and partner ID from your Celcom account, and your approved sender ID.
+      - key: CELCOM_API_KEY
+        sync: false
+      - key: CELCOM_PARTNER_ID
+        sync: false
+      - key: CELCOM_SENDER_ID
+        sync: false
 
