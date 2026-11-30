@@ -91,6 +91,7 @@
   <script>
   (() => {
     const form = $('#invForm');
+    const due = customDue(form.due);
     const itemsEl = $('#items');
     const loadNumber = () => api('/api/admin/invoices/next-number', { admin: true })
       .then((r) => { if (!form.number.value) { form.number.placeholder = r.number; render(); } })
@@ -128,7 +129,7 @@
       const issued = Date.now();
       return {
         number: (form.number.value.trim() || form.number.placeholder).toUpperCase(),
-        issued, due: issued + Number(form.due.value) * 864e5, dueDays: Number(form.due.value),
+        issued, due: due.custom && due.input.value ? new Date(due.input.value + 'T00:00').getTime() : issued + due.days() * 864e5, dueDays: due.days(),
         client: { name: form.clientName.value.trim(), company: form.clientCompany.value.trim(), email: form.clientEmail.value.trim(), phone: form.clientPhone.value.trim() },
         items, subtotal, vat, total: subtotal + vat, notes: form.notes.value.trim(),
       };
@@ -189,6 +190,7 @@
       const inv = read();
       if (!inv.client.name) { form.clientName.closest('.field').classList.add('invalid'); return form.clientName.focus(); }
       if (!inv.total) return toast('Add at least one line item with a rate');
+      if (!due.ok()) return toast('Pick the due date');
       form.clientName.closest('.field').classList.remove('invalid');
 
       const btn = $('#saveBtn');
@@ -200,7 +202,7 @@
           client_name: inv.client.name, client_company: inv.client.company,
           client_email: inv.client.email, client_phone: inv.client.phone,
           items: inv.items.filter((i) => i.desc && i.qty > 0), vat: form.vat.checked,
-          notes: inv.notes, due_days: inv.dueDays, send_email: form.sendEmail.checked,
+          notes: inv.notes, ...due.body(), send_email: form.sendEmail.checked,
         } });
         form.number.value = saved.number;
         render();

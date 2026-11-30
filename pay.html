@@ -110,9 +110,10 @@
 
             <div class="invoice-box" id="invoiceBox" hidden>
               <div class="rows" id="invLines"></div>
-              <div class="pending-amount"><span>Pending amount</span><strong id="invBalance"></strong><em id="invDue"></em></div>
+              <div class="pending-amount"><span id="invLabel">Pending amount</span><strong id="invBalance"></strong><em id="invDue"></em></div>
               <div class="options">
-                <label class="option"><input type="radio" name="portion" value="full" checked /><span class="option-name">Pay the balance</span></label>
+                <label class="option" id="dueOpt" hidden><input type="radio" name="portion" value="due" /><span class="option-name" id="dueOptName">Pay the amount due now</span></label>
+                <label class="option"><input type="radio" name="portion" value="full" checked /><span class="option-name" id="fullOptName">Pay the balance</span></label>
                 <label class="option" id="depositOpt"><input type="radio" name="portion" value="deposit" /><span class="option-name">Pay 50% deposit</span></label>
               </div>
             </div>
@@ -199,11 +200,14 @@
 
     /* What the server will charge: invoices are priced by the server, never the browser. */
     const deposit = () => invoice && form.portion.value === 'deposit' && invoice.paid === 0;
+    /* You can ask for only part of the balance now; due_now is that part (or the whole balance). */
+    const partDue = () => invoice && invoice.due_now && invoice.due_now < invoice.balance;
+    const payingPart = () => partDue() && form.portion.value === 'due';
     const amountDue = () => invoice
-      ? (deposit() ? Math.min(invoice.balance, Math.round(invoice.total / 2)) : invoice.balance)
+      ? (payingPart() ? invoice.due_now : deposit() ? Math.min(invoice.balance, Math.round(invoice.total / 2)) : invoice.balance)
       : Math.max(0, Math.round(Number(form.amount.value) || 0));
     const description = () => invoice
-      ? `Invoice ${invoice.number}${deposit() ? ' (50% deposit)' : ''}`
+      ? `Invoice ${invoice.number}${payingPart() ? ' (part payment)' : deposit() ? ' (50% deposit)' : ''}`
       : form.service.selectedOptions[0].text;
 
     const renderConfirm = () => {
@@ -252,11 +256,16 @@
           `<div><span>Invoice</span><span class="mono">${esc(invoice.number)}</span></div>` +
           invoice.lines.map((l) => `<div><span>${esc(l.desc)}</span><span>${kes(l.amount)}</span></div>`).join('') +
           (invoice.paid ? `<div><span>Paid so far</span><span>${kes(invoice.paid)} of ${kes(invoice.total)}</span></div>` : '');
-        $('#invBalance').textContent = invoice.balance ? kes(invoice.balance) : 'Paid in full';
+        $('#invBalance').textContent = !invoice.balance ? 'Paid in full' : kes(partDue() ? invoice.due_now : invoice.balance);
+        $('#invLabel').textContent = partDue() ? 'Due now' : 'Pending amount';
         const late = invoice.balance && invoice.due_date && new Date(invoice.due_date) < new Date(new Date().toDateString());
         $('#invDue').textContent = !invoice.balance ? '' : invoice.due_date ? (late ? `Was due ${fmtDate(invoice.due_date)}` : `Due ${fmtDate(invoice.due_date)}`) : 'Due on receipt';
-        $('#depositOpt').hidden = invoice.paid > 0 || !invoice.balance;
-        if (invoice.paid > 0) form.portion.value = 'full';
+        if (partDue()) $('#invDue').textContent += ` · ${kes(invoice.balance)} pending in total`;
+        $('#dueOpt').hidden = !partDue();
+        $('#dueOptName').textContent = partDue() ? `Pay ${kes(invoice.due_now)} now` : '';
+        $('#fullOptName').textContent = partDue() ? `Pay the full ${kes(invoice.balance)}` : 'Pay the balance';
+        $('#depositOpt').hidden = invoice.paid > 0 || !invoice.balance || partDue();
+        form.portion.value = partDue() ? 'due' : 'full';
       }
       return invoice;
     };

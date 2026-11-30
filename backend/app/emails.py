@@ -378,8 +378,12 @@ def invoice_issued(inv: dict) -> tuple[str, str, str]:
     name = first_name(inv["client_name"])
     pay_url = url(f"/pay?inv={inv['number']}")
     paid = int(inv.get("paid") or 0)
-    due = int(inv["balance"]) if inv.get("balance") is not None else inv["total"]
-    subject = (f"Invoice {inv['number']}: balance of {kes(due)}" if paid
+    balance = int(inv["balance"]) if inv.get("balance") is not None else inv["total"]
+    due = int(inv.get("due_now") or balance)  # less than the balance when you've asked for only part of it
+    part = due < balance
+    by = f" by {fmt_date(inv['due_date'])}" if inv.get("due_date") else ""
+    subject = (f"Invoice {inv['number']}: {kes(due)} due{by}" if part
+               else f"Invoice {inv['number']}: balance of {kes(due)}" if paid
                else f"Invoice {inv['number']} from Deon Orina, {kes(inv['total'])}")
     items = "".join(
         f'<tr><td style="padding:12px 0;border-bottom:1px solid {LINE};font-family:{FONT};font-size:14px;color:{INK}">{e(i["desc"])}'
@@ -394,11 +398,20 @@ def invoice_issued(inv: dict) -> tuple[str, str, str]:
             f'<tr><td style="padding:10px 0 0;font-family:{FONT};font-size:14px;color:{GREEN}">Paid so far</td><td align="right" style="padding:10px 0 0;font-family:{FONT};font-size:14px;color:{GREEN}">&minus; {kes(paid)}</td></tr>'
             if paid else ""
         )
-        + f'<tr><td style="padding:14px 0 0;font-family:{FONT};font-size:17px;font-weight:600;color:{INK}">{"Balance due" if paid else "Total due"}</td><td align="right" style="padding:14px 0 0;font-family:{FONT};font-size:17px;font-weight:600;color:{INK}">{kes(due)}</td></tr>'
+        + (
+            f'<tr><td style="padding:10px 0 0;font-family:{FONT};font-size:14px;color:{MUTED}">Balance</td><td align="right" style="padding:10px 0 0;font-family:{FONT};font-size:14px;color:{MUTED}">{kes(balance)}</td></tr>'
+            if part else ""
+        )
+        + f'<tr><td style="padding:14px 0 0;font-family:{FONT};font-size:17px;font-weight:600;color:{INK}">{"Due now" if part else "Balance due" if paid else "Total due"}</td><td align="right" style="padding:14px 0 0;font-family:{FONT};font-size:17px;font-weight:600;color:{INK}">{kes(due)}</td></tr>'
     )
+    intro = (f"here's a request for {kes(due)} of the {kes(balance)} balance on your invoice. The rest can follow later."
+             if part else "here's your invoice for the balance. Thank you for the payment so far." if paid
+             else "here's your invoice.")
+    note = (inv.get("note") or "").strip()
     body = (
-        p(f"Hi {e(name)}, " + ("here's your invoice for the balance. Thank you for the payment so far." if paid else "here's your invoice.")
+        p(f"Hi {e(name)}, " + intro
           + " You can pay it with M-Pesa in under a minute: tap the button, confirm, and approve the prompt on your phone.", muted=True)
+        + (p(e(note).replace("\n", "<br>")) if note else "")
         + details([
             ("Invoice", f'<span style="font-family:{MONO}">{e(inv["number"])}</span>'),
             ("Issued", e(fmt_date(inv["created_at"]))),
@@ -411,11 +424,13 @@ def invoice_issued(inv: dict) -> tuple[str, str, str]:
         )
         + (p(e(inv["notes"]).replace("\n", "<br>"), muted=True, size=14) if inv.get("notes") else "")
     )
-    html = layout(preheader=f"{kes(due)} due. Pay with M-Pesa in a minute.", heading=f"Invoice {inv['number']}", body=body)
+    html = layout(preheader=f"{kes(due)} due{by}. Pay with M-Pesa in a minute.", heading=f"Invoice {inv['number']}", body=body)
     text = plain(
         f"Hi {name},", "", f"Invoice {inv['number']}: {kes(inv['total'])}",
         *[f"- {i['desc']}: {kes(float(i['qty']) * i['rate'])}" for i in inv["items"]],
-        *([f"Paid so far: {kes(paid)}", f"Balance due: {kes(due)}"] if paid else []), "",
+        *([f"Paid so far: {kes(paid)}"] if paid else []),
+        *([f"Balance: {kes(balance)}", f"Due{by or ' now'}: {kes(due)}"] if part else [f"Balance due: {kes(due)}"] if paid else []),
+        *(["", note] if note else []), "",
         f"Pay with M-Pesa: {pay_url}", "", "Talk soon,", "Deon",
     )
     return subject, html, text
@@ -425,7 +440,8 @@ def payment_reminder(inv: dict, note: str = "") -> tuple[str, str, str]:
     """A friendly nudge about an unpaid (or part-paid) invoice."""
     name = first_name(inv["client_name"])
     pay_url = url(f"/pay?inv={inv['number']}")
-    due = int(inv["balance"])
+    due = int(inv.get("due_now") or inv["balance"])  # the part you asked for, if you asked for only part
+    part = due < int(inv["balance"])
     overdue = inv.get("due_date") and inv["due_date"] < date.today()
     when = (f"was due on {e(fmt_date(inv['due_date']))}" if overdue
             else f"is due on {e(fmt_date(inv['due_date']))}" if inv.get("due_date") else "is due")
@@ -438,7 +454,8 @@ def payment_reminder(inv: dict, note: str = "") -> tuple[str, str, str]:
             ("Invoice", f'<span style="font-family:{MONO}">{e(inv["number"])}</span>'),
             ("Total", kes(inv["total"])),
             ("Paid so far", f"<span style='color:{GREEN}'>{kes(inv['paid'])}</span>" if inv.get("paid") else ""),
-            ("Balance", f"<strong style='font-weight:600'>{kes(due)}</strong>"),
+            ("Balance", kes(inv["balance"]) if part else f"<strong style='font-weight:600'>{kes(due)}</strong>"),
+            ("Due now", f"<strong style='font-weight:600'>{kes(due)}</strong>" if part else ""),
         ])
         + buttons(
             button(f"Pay {kes(due)} with M-Pesa", pay_url),

@@ -25,7 +25,8 @@ def add_missing_columns() -> None:
         },
         "payments": {"method": "VARCHAR(40) NOT NULL DEFAULT 'M-Pesa'"},
         "invoices": {"reminded_at": "TIMESTAMP WITH TIME ZONE", "defaulted_at": "TIMESTAMP WITH TIME ZONE",
-                     "default_note": "VARCHAR(300) NOT NULL DEFAULT ''"},
+                     "default_note": "VARCHAR(300) NOT NULL DEFAULT ''",
+                     "request_amount": "INTEGER", "request_paid": "INTEGER NOT NULL DEFAULT 0"},
         "reminders": {"body": "TEXT NOT NULL DEFAULT ''"},
     }
     insp = inspect(engine)

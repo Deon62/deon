@@ -80,10 +80,12 @@ async def start_payment(body: PaymentIn, db: Session = Depends(get_db)):
         if invoice.balance <= 0:
             raise HTTPException(409, "This invoice is already paid in full.")
         # The amount comes from the invoice, never from the browser.
-        amount = invoice.balance
-        if body.portion == "deposit" and invoice.paid == 0:
-            amount = min(invoice.balance, round(invoice.total / 2))
-        description = f"Invoice {invoice.number}" + (" (50% deposit)" if amount < invoice.balance else "")
+        amount, label = invoice.balance, ""
+        if body.portion == "due" and invoice.requested:
+            amount, label = invoice.requested, " (part payment)"
+        elif body.portion == "deposit" and invoice.paid == 0:
+            amount, label = min(invoice.balance, round(invoice.total / 2)), " (50% deposit)"
+        description = f"Invoice {invoice.number}" + (label if amount < invoice.balance else "")
     else:
         if not body.amount:
             raise HTTPException(422, "Enter an amount.")

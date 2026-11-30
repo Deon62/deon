@@ -64,6 +64,7 @@ class InvoiceIn(BaseModel):
     vat: bool = False
     notes: str = Field("", max_length=2000)
     due_days: int = Field(7, ge=0, le=365)
+    due_date: date | None = None  # a date you pick; overrides due_days
     # Money already received (e.g. a deposit paid before the invoice). Recorded as a payment,
     # so the invoice opens with only the balance pending.
     deposit: int = Field(0, ge=0, le=100_000_000)
@@ -82,6 +83,15 @@ class InvoicePublic(Out):
     balance: int
     status: str
     due_date: date | None
+    due_now: int = 0  # what to pay now: a requested part of the balance, or all of it
+
+
+class InvoiceSendIn(BaseModel):
+    """Email the invoice. Optionally ask for only part of the balance now, and/or move its due date."""
+
+    amount: int | None = Field(None, ge=1, le=100_000_000)  # blank = the whole balance
+    due_date: date | None = None  # blank = keep the current due date
+    note: str = Field("", max_length=2000)
 
 
 class DefaulterIn(BaseModel):
@@ -112,6 +122,7 @@ class InvoiceOut(InvoicePublic):
     defaulted_at: datetime | None = None
     default_note: str = ""
     defaulter: bool = False
+    requested: int | None = None
     project_code: str | None = None
 
 
@@ -121,7 +132,7 @@ class PaymentIn(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     email: EmailStr
     invoice: str | None = Field(None, max_length=20)
-    portion: Literal["full", "deposit"] = "full"  # for invoices
+    portion: Literal["full", "due", "deposit"] = "full"  # for invoices: whole balance, the requested part, or 50%
     amount: int | None = Field(None, ge=1, le=250_000)  # for payments without an invoice
     service: str = Field("", max_length=120)
 

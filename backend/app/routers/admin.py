@@ -21,6 +21,7 @@ from ..schemas import (
     EmailIn,
     EmailPreviewIn,
     InvoiceIn,
+    InvoiceSendIn,
     ManualPaymentIn,
     InvoiceOut,
     MessageIn,
@@ -259,7 +260,7 @@ def next_invoice_number(db: Session = Depends(get_db)) -> dict:
 def _invoice_email(inv: Invoice) -> dict:
     return {"number": inv.number, "client_name": inv.client_name, "created_at": inv.created_at, "due_date": inv.due_date,
             "items": inv.items, "vat": inv.vat, "total": inv.total, "paid": inv.paid, "balance": inv.balance,
-            "notes": inv.notes, "project_code": inv.project.code if inv.project else None}
+            "notes": inv.notes, "project_code": inv.project.code if inv.project else None, "due_now": inv.due_now}
 
 
 def _record(db: Session, inv: Invoice, amount: int, method: str, reference: str, bg: BackgroundTasks, *,
@@ -306,7 +307,8 @@ def create_invoice(body: InvoiceIn, bg: BackgroundTasks, db: Session = Depends(g
         raise HTTPException(422, "The amount already received must be less than the total.")
     inv = _new_invoice(
         db, project=project, number=body.number, client_name=body.client_name, client_email=body.client_email,
-        items=items, vat=body.vat, due_date=date.today() + timedelta(days=body.due_days) if body.due_days else None,
+        items=items, vat=body.vat,
+        due_date=body.due_date or (date.today() + timedelta(days=body.due_days) if body.due_days else None),
         client_company=body.client_company, client_phone=body.client_phone, notes=body.notes,
     )
     if body.deposit:
@@ -318,8 +320,14 @@ def create_invoice(body: InvoiceIn, bg: BackgroundTasks, db: Session = Depends(g
 
 
 @router.post("/invoices/{number}/send")
-def send_invoice(number: str, bg: BackgroundTasks, db: Session = Depends(get_db)) -> dict:
-    """Email the invoice as it stands now (what's been paid and what's left), e.g. as a reminder."""
+def send_invoice(number: str, bg: BackgroundTasks, body: InvoiceSendIn | None = None,
+                 db: Session = Depends(get_db)) -> dict:
+    """Email the invoice as it stands now (what's been paid and what's left).
+
+    With an amount, the client is asked for only that part of the balance now (e.g. 15,000 of 30,000):
+    the Pay button and pay page charge that amount, and the rest stays pending on the same invoice.
+    With a due date, the invoice's due date moves to it."""
+    body = body or InvoiceSendIn()
     inv = db.scalar(select(Invoice).where(Invoice.number == number.upper())
                     .options(selectinload(Invoice.payments), selectinload(Invoice.project)))
     if not inv:
@@ -328,8 +336,17 @@ def send_invoice(number: str, bg: BackgroundTasks, db: Session = Depends(get_db)
         raise HTTPException(409, "This invoice is paid in full.")
     if not inv.recipients:
         raise HTTPException(422, "This invoice has no email address. Add one to its project first.")
-    bg.add_task(emails.send, inv.recipients, *emails.invoice_issued(_invoice_email(inv)))
-    return {"to": inv.recipients}
+    if body.amount and body.amount > inv.balance:
+        raise HTTPException(422, f"That's more than the pending amount ({inv.balance:,}).")
+    if body.amount and body.amount < inv.balance:
+        inv.request_amount, inv.request_paid = body.amount, inv.paid
+    else:
+        inv.request_amount, inv.request_paid = None, 0
+    if body.due_date:
+        inv.due_date = body.due_date
+    db.commit()
+    bg.add_task(emails.send, inv.recipients, *emails.invoice_issued({**_invoice_email(inv), "note": body.note.strip()}))
+    return {"to": inv.recipients, "invoice": _invoice_out(inv).model_dump(mode="json")}
 
 
 @router.post("/invoices/{number}/payments", response_model=InvoiceOut, status_code=201)

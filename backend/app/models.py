@@ -134,6 +134,10 @@ class Invoice(Base):
     # Set when you mark the client a defaulter (long overdue). Cleared by you; only shown while a balance remains.
     defaulted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     default_note: Mapped[str] = mapped_column(String(300), default="", server_default="")
+    # Part of the balance you've asked for now (e.g. 15,000 of 30,000 owed). request_paid is what had been
+    # paid when you asked, so the request is done once that much more comes in.
+    request_amount: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    request_paid: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
 
     project: Mapped[Project | None] = relationship(back_populates="invoices")
     payments: Mapped[list["Payment"]] = relationship(back_populates="invoice")
@@ -154,6 +158,19 @@ class Invoice(Base):
     @property
     def balance(self) -> int:
         return max(0, self.total - self.paid)
+
+    @property
+    def requested(self) -> int | None:
+        """What's still to pay on an open part-payment request, or None if there isn't one."""
+        if not self.request_amount:
+            return None
+        left = min(self.request_amount - (self.paid - (self.request_paid or 0)), self.balance)
+        return left if 0 < left < self.balance else None
+
+    @property
+    def due_now(self) -> int:
+        """What the client is asked to pay now: the part you requested, or else the whole balance."""
+        return self.requested or self.balance
 
     @property
     def defaulter(self) -> bool:

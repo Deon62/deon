@@ -40,7 +40,26 @@ const Admin = {
     if (section === 'owner') return i.owner;
     return i.owner || i.access.includes(section);
   },
-  setKey(k) { k ? localStorage.setItem('deon.adminKey', k) : localStorage.removeItem('deon.adminKey'); },
+  /* Changing or clearing the key also drops anything cached for the old one. */
+  setKey(k) {
+    k ? localStorage.setItem('deon.adminKey', k) : localStorage.removeItem('deon.adminKey');
+    Object.keys(localStorage).filter((x) => x.startsWith('deon.c:')).forEach((x) => localStorage.removeItem(x));
+  },
+
+  /* Shows the last copy of a GET straight away (so pages open instantly, even while the server wakes up),
+     then fetches it fresh and draws again only if it changed. draw(data) may run twice.
+     Only the first load of each path uses the saved copy; later loads (after you change something) wait for fresh data. */
+  seen: new Set(),
+  async live(path, draw) {
+    const k = 'deon.c:' + path, old = localStorage.getItem(k), first = !this.seen.has(path);
+    this.seen.add(path);
+    if (old && first) { try { draw(JSON.parse(old)); } catch {} }
+    const data = await api(path, { admin: true });
+    const fresh = JSON.stringify(data);
+    try { localStorage.setItem(k, fresh); } catch {}
+    if (!first || fresh !== old) draw(data);
+    return data;
+  },
 
   /* Draws the sidebar into #admSide. On /admin, items switch views; elsewhere they link back. */
   sidebar(active) {
@@ -79,20 +98,38 @@ const Admin = {
   },
   count(view, n) { const c = $(`[data-count="${view}"]`); if (c) c.textContent = n || ''; },
 
-  /* Checks the stored key. Resolves with the check info, or shows the gate and resolves null. */
+  /* Checks the stored key. Resolves with the check info, or shows the gate and resolves null.
+     If this browser signed in before, it opens at once with what it knew and checks the key in the background. */
   async start() {
     wakeApi();
     const gate = $('#gate'), app = $('#app');
+    const lock = (e) => {
+      gate.hidden = false; app.hidden = true;
+      if (localStorage.getItem('deon.adminKey')) { $('#gateMsg').textContent = e.status === 401 ? 'That key doesn\'t work.' : e.message; $('#gateMsg').hidden = false; }
+      return null;
+    };
     const tryOpen = async () => {
       try { this.info = await api('/api/admin/check', { admin: true }); }
-      catch (e) {
-        gate.hidden = false; app.hidden = true;
-        if (localStorage.getItem('deon.adminKey')) { $('#gateMsg').textContent = e.status === 401 ? 'That key doesn\'t work.' : e.message; $('#gateMsg').hidden = false; }
-        return null;
-      }
+      catch (e) { return lock(e); }
+      try { localStorage.setItem('deon.c:check', JSON.stringify(this.info)); } catch {}
       gate.hidden = true; app.hidden = false;
       return this.info;
     };
+    let known = null;
+    try { known = localStorage.getItem('deon.adminKey') && JSON.parse(localStorage.getItem('deon.c:check')); } catch {}
+    if (known) {
+      this.info = known;
+      gate.hidden = true; app.hidden = false;
+      api('/api/admin/check', { admin: true }).then((info) => {
+        this.info = info;
+        try { localStorage.setItem('deon.c:check', JSON.stringify(info)); } catch {}
+        // Access changed since last time: start over so the sidebar and pages match.
+        if (JSON.stringify(info.access) !== JSON.stringify(known.access) || info.owner !== known.owner) location.reload();
+      }).catch((e) => {
+        if (e.status === 401) { this.setKey(''); location.reload(); } // key revoked: back to the sign-in
+      });
+      return known;
+    }
     return new Promise((resolve) => {
       $('#gateForm').addEventListener('submit', async (e) => {
         e.preventDefault();
@@ -105,6 +142,33 @@ const Admin = {
       else gate.hidden = false;
     });
   },
+};
+
+/* Today as YYYY-MM-DD in local time (for date inputs). */
+const localToday = () => new Date(Date.now() - new Date().getTimezoneOffset() * 6e4).toISOString().slice(0, 10);
+
+/* Adds "Pick a date…" to a "Due in N days" select, with a date input that shows when it's chosen.
+   body() gives the API fields: { due_days } or { due_date }. */
+const customDue = (select) => {
+  select.insertAdjacentHTML('beforeend', '<option value="custom">Pick a date…</option>');
+  const input = document.createElement('input');
+  Object.assign(input, { type: 'date', hidden: true, className: 'due-date', min: localToday() });
+  input.setAttribute('aria-label', 'Due date');
+  select.after(input);
+  const sync = () => {
+    input.hidden = select.value !== 'custom';
+    if (!input.hidden) { input.focus(); try { input.showPicker(); } catch {} }
+  };
+  select.addEventListener('change', sync);
+  select.form?.addEventListener('reset', () => setTimeout(() => { input.value = ''; input.hidden = true; }));
+  input.addEventListener('input', () => select.closest('.field')?.classList.remove('invalid'));
+  return {
+    input,
+    get custom() { return select.value === 'custom'; },
+    ok() { const bad = this.custom && !input.value; select.closest('.field')?.classList.toggle('invalid', bad); return !bad; },
+    days() { return this.custom ? !input.value ? 0 : Math.round((new Date(input.value + 'T00:00') - new Date(new Date().toDateString())) / 864e5) : Number(select.value); },
+    body() { return this.custom ? { due_date: input.value } : { due_days: Number(select.value) }; },
+  };
 };
 
 /* In-page confirm dialog. Resolves true when confirmed. */

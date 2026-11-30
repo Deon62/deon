@@ -292,6 +292,19 @@
     </form>
   </template>
 
+  <template id="sendTpl">
+    <form class="form adm-inline" novalidate>
+      <div class="form-row">
+        <div class="field"><label>Ask for now</label><div class="prefix-input"><span>KES</span><input name="amount" type="number" min="1" step="1" inputmode="numeric" /></div>
+          <p class="field-hint adm-quick" data-quick></p></div>
+        <div class="field"><label>Due date <span class="opt">(optional)</span></label><input name="due_date" type="date" /></div>
+      </div>
+      <div class="field"><label>Note <span class="opt">(optional, goes in the email)</span></label><textarea name="note" maxlength="2000" style="min-height:56px" placeholder="Half now please, the rest at launch."></textarea></div>
+      <p class="field-hint" data-sum></p>
+      <div><button class="btn btn-ink btn-sm" type="submit">Email invoice</button></div>
+    </form>
+  </template>
+
   <template id="recordTpl">
     <form class="form adm-inline" novalidate>
       <div class="form-row">
@@ -402,9 +415,8 @@
     };
     const FEED_ICON = { payment: ICON.payments, update: ICON.projects, quote: ICON.quotes, reminder: ICON.reminders, email: ICON.emails };
     const stat = (label, value, sub, to) => { const goTo = to && Admin.can(NEED[to]) ? to : ''; return `<${goTo ? `button type="button" data-go="${goTo}"` : 'div'} class="adm-stat"><span>${label}</span><strong>${value}</strong><em>${sub}</em></${goTo ? 'button' : 'div'}>`; };
-    const loadOverview = async () => {
-      let o;
-      try { o = await A('/api/admin/overview'); } catch (e) { return toast(e.message); }
+    const loadOverview = () => Admin.live('/api/admin/overview', drawOverview).catch((e) => toast(e.message));
+    const drawOverview = (o) => {
       $$('[data-pane=overview] [data-need]').forEach((el) => el.hidden = !Admin.can(el.dataset.need));
       if ('outstanding_total' in o) {
         $('#sPending').textContent = kes(o.outstanding_total);
@@ -471,7 +483,7 @@
             <button type="button" class="adm-link" data-act="update">Post update</button>
             ${demo ? '' : `<button type="button" class="adm-link" data-act="edit">Edit</button>
             ${Admin.can('emails') ? '<button type="button" class="adm-link" data-act="email">Email</button>' : ''}
-            ${Admin.can('money') ? `<button type="button" class="adm-link" data-act="charge">${p.balance ? 'New invoice' : 'Request payment'}</button>` : ''}`}
+            ${Admin.can('money') ? `<button type="button" class="adm-link" data-act="charge">${p.balance ? 'Ask for payment' : 'Request payment'}</button>` : ''}`}
             <button type="button" class="adm-link" data-act="copy">Copy tracking link</button>
             <a class="adm-link" href="/track?code=${encodeURIComponent(p.code)}${demo ? '&demo=1' : ''}" target="_blank">View as client</a>
             ${demo ? '<button type="button" class="adm-link" data-act="reset">Reset sample</button>' : '<button type="button" class="adm-link danger" data-act="delete">Delete</button>'}
@@ -498,9 +510,11 @@
       });
     };
     const loadProjects = async () => {
-      projects = await A('/api/admin/projects').catch((e) => (toast(e.message), []));
-      if (view === 'projects') renderProjects();
-      fillProjectSelect();
+      await Admin.live('/api/admin/projects', (d) => {
+        projects = d;
+        if (view === 'projects') renderProjects();
+        fillProjectSelect();
+      }).catch((e) => toast(e.message));
       return projects;
     };
     $('#projectSearch').addEventListener('input', (e) => { pQuery = e.target.value.trim().toLowerCase(); renderProjects(); });
@@ -557,6 +571,12 @@
       const card = btn.closest('.adm-card'), p = projects.find((x) => x.code === card.dataset.code);
       const act = btn.dataset.act;
       if (act === 'copy') return copy(`Track your project at ${trackLink(p.code)} using code ${p.code} and your email.`, 'Tracking message copied');
+      if (act === 'charge' && p.balance) {
+        // Something is already pending: email that invoice (all or part of it) rather than making a new one.
+        sendFor = p.code; mFilter = 'due'; moneyFilter.set('due');
+        mQuery = p.code.toLowerCase(); $('#moneySearch').value = p.code;
+        go('money'); return;
+      }
       if (act === 'charge') { go('money'); prefillCharge(p.code); return; }
       if (act === 'email') { emailTo([{ email: p.client_email, name: p.client_name }, ...(p.extra_emails || [])]); return; }
       if (act === 'delete') {
@@ -608,7 +628,7 @@
     });
 
     /* ── Pending amounts ── */
-    let mFilter = 'due', mQuery = '';
+    let mFilter = 'due', mQuery = '', sendFor = null;
     const ch = $('#newCharge');
     const fillProjectSelect = () => {
       const cur = ch.project.value;
@@ -624,6 +644,7 @@
       ch.desc.focus();
     };
     const syncCharge = depositHelper(ch, ch.amount, $('#chMoney'));
+    const chDue = customDue(ch.due);
     ch.project.addEventListener('change', () => {
       const p = projects.find((x) => x.code === ch.project.value);
       if (p) { ch.client_name.value = p.client_name; ch.client_email.value = p.client_email; }
@@ -635,12 +656,13 @@
       [['client_name', !!ch.client_name.value.trim()], ['desc', !!ch.desc.value.trim()], ['amount', amount >= 1], ['deposit', deposit < amount || !deposit],
        ['client_email', !ch.client_email.value.trim() || ch.client_email.checkValidity()]]
         .forEach(([n, good]) => { ch[n].closest('.field').classList.toggle('invalid', !good); ok = ok && good; });
+      ok = chDue.ok() && ok;
       if (!ok) return;
       const btn = ch.querySelector('button[type=submit]'); btn.disabled = true;
       try {
         const inv = await A('/api/admin/invoices', { method: 'POST', body: {
           project_code: ch.project.value || null, client_name: ch.client_name.value.trim(), client_email: ch.client_email.value.trim(),
-          items: [{ desc: ch.desc.value.trim(), qty: 1, rate: amount }], due_days: Number(ch.due.value),
+          items: [{ desc: ch.desc.value.trim(), qty: 1, rate: amount }], ...chDue.body(),
           deposit, deposit_method: ch.deposit_method.value, deposit_reference: ch.deposit_reference.value.trim(),
           send_email: ch.send.checked && !!(ch.client_email.value.trim() || ch.project.value), notes: '' } });
         const mailed = ch.send.checked && (inv.client_email || ch.project.value);
@@ -658,6 +680,7 @@
         <header>
           <div><h3>${esc(i.client_name)}${i.client_company ? ` <span class="muted">· ${esc(i.client_company)}</span>` : ''}${isDefaulter(i) ? ' <span class="adm-tag defaulter">Defaulter</span>' : ''}</h3>
             <p class="muted"><span class="mono">${esc(i.number)}</span>${i.project_code ? ` · <span class="mono">${esc(i.project_code)}</span>` : ''}${i.client_email ? ' · ' + esc(i.client_email) : ''}</p>
+            ${i.requested ? `<p class="adm-small"><strong>${kes(i.requested)}</strong> asked for now${i.due_date ? ` · by ${fmtDate(i.due_date)}` : ''}</p>` : ''}
             ${i.balance && i.reminded_at ? `<p class="adm-small muted">Reminded ${ago(i.reminded_at)}</p>` : ''}
             ${isDefaulter(i) ? `<p class="adm-default-note">Marked ${fmtDate(i.defaulted_at)}${i.default_note ? ': ' + esc(i.default_note) : ''}</p>`
               : daysLate(i) >= LONG ? `<p class="adm-default-hint">${lateText(daysLate(i))}. <button type="button" class="adm-link" data-act="default">Mark as defaulter</button></p>` : ''}</div>
@@ -666,7 +689,7 @@
         <div class="adm-lines">${i.lines.map((l) => `<div><span>${esc(l.desc)}</span><span>${kes(l.amount)}</span></div>`).join('')}
           <div class="adm-lines-total"><span>Total ${kes(i.total)}${i.paid ? ` · paid ${kes(i.paid)}` : ''}</span><span></span></div></div>
         <div class="adm-actions">
-          ${i.balance ? `<button type="button" class="adm-link" data-act="send">${i.paid ? 'Email balance' : 'Email invoice'}</button>
+          ${i.balance ? `<button type="button" class="adm-link" data-act="send">Email invoice</button>
           ${Admin.can('reminders') ? '<button type="button" class="adm-link" data-act="remind">Send reminder</button>' : ''}
           <button type="button" class="adm-link" data-copy="${esc(payLink(i.number))}">Copy pay link</button>
           <button type="button" class="adm-link" data-act="record">Record a payment</button>
@@ -693,13 +716,50 @@
     };
     const loadMoney = async () => {
       if (!projects.length) loadProjects();
-      invoices = await A('/api/admin/invoices').catch((e) => (toast(e.message), []));
-      renderMoney();
+      await Admin.live('/api/admin/invoices', (d) => { invoices = d; renderMoney(); }).catch((e) => toast(e.message));
+      if (sendFor) { // came from "Ask for payment" on a project: open the email form on its pending invoice
+        const inv = invoices.find((i) => i.project_code === sendFor && i.balance > 0);
+        sendFor = null;
+        const card = inv && $(`#moneyList [data-number="${CSS.escape(inv.number)}"]`);
+        if (card) { toggleSlot(card, 'send', () => sendForm(inv)); card.scrollIntoView({ block: 'center' }); }
+      }
     };
     $('#moneySearch').addEventListener('input', (e) => { mQuery = e.target.value.trim().toLowerCase(); renderMoney(); });
     document.addEventListener('click', (e) => { const c = e.target.closest('[data-copy]'); if (c) copy(c.dataset.copy, 'Pay link copied'); });
+    /* Email the invoice, asking for all of the balance or only part of it now (e.g. half), by a date you pick. */
+    const sendForm = (inv) => {
+      const f = $('#sendTpl').content.firstElementChild.cloneNode(true);
+      const half = Math.round(inv.balance / 2);
+      f.amount.value = inv.requested || inv.balance;
+      f.amount.max = inv.balance;
+      f.due_date.value = inv.due_date || '';
+      f.due_date.min = localToday();
+      $('[data-quick]', f).innerHTML = [half < inv.balance ? ['Half', half] : null, ['Full balance', inv.balance]].filter(Boolean)
+        .map(([label, v]) => `<button type="button" class="adm-link" data-v="${v}">${label} ${kes(v)}</button>`).join('');
+      $('[data-quick]', f).addEventListener('click', (e) => { const b = e.target.closest('[data-v]'); if (b) { f.amount.value = b.dataset.v; sync(); } });
+      const sync = () => {
+        const a = Math.round(Number(f.amount.value) || 0);
+        f.amount.closest('.field').classList.remove('invalid');
+        $('[data-sum]', f).innerHTML = a < 1 || a > inv.balance ? `<span class="adm-red">Enter between KES 1 and ${kes(inv.balance)}.</span>`
+          : a < inv.balance ? `The Pay button asks for <strong>${kes(a)}</strong>. The other ${kes(inv.balance - a)} stays pending on ${esc(inv.number)}, no new invoice needed.`
+          : `Asks for the full ${kes(inv.balance)} pending.`;
+      };
+      f.amount.addEventListener('input', sync); sync();
+      f.addEventListener('submit', async (ev) => {
+        ev.preventDefault();
+        const amount = Math.round(Number(f.amount.value) || 0);
+        if (amount < 1 || amount > inv.balance) { f.amount.closest('.field').classList.add('invalid'); return toast(`Enter between 1 and ${kes(inv.balance)}`); }
+        const btn = f.querySelector('button[type=submit]'); btn.disabled = true;
+        try {
+          const r = await A(`/api/admin/invoices/${encodeURIComponent(inv.number)}/send`, { method: 'POST', body: {
+            amount, due_date: f.due_date.value || null, note: f.note.value.trim() } });
+          toast(`Sent ${kes(amount)} request to ${r.to.join(', ')}`); loadMoney();
+        } catch (err) { toast(err.message); btn.disabled = false; }
+      });
+      return f;
+    };
     const remindOne = async (inv) => {
-      if (!await confirmUI({ title: `Remind ${inv.client_name}?`, text: `They get a friendly email about the ${kes(inv.balance)} left on ${esc(inv.number)}, with a Pay button.${inv.reminded_at ? ` Last reminded ${ago(inv.reminded_at)}.` : ''}`, ok: 'Send reminder' })) return false;
+      if (!await confirmUI({ title: `Remind ${inv.client_name}?`, text: `They get a friendly email about the ${kes(inv.due_now || inv.balance)}${inv.requested ? ' asked for now' : ' left'} on ${esc(inv.number)}, with a Pay button.${inv.reminded_at ? ` Last reminded ${ago(inv.reminded_at)}.` : ''}`, ok: 'Send reminder' })) return false;
       try {
         const r = await A('/api/admin/reminders/payments', { method: 'POST', body: { invoices: [inv.number], note: '' } });
         toast(r.sent.length ? 'Reminder sent' : 'No email address on this invoice');
@@ -738,13 +798,7 @@
         });
         return;
       }
-      if (btn.dataset.act === 'send') {
-        btn.disabled = true;
-        try { const r = await A(`/api/admin/invoices/${encodeURIComponent(inv.number)}/send`, { method: 'POST' }); toast(`Sent to ${r.to.join(', ')}`); }
-        catch (err) { toast(err.message); }
-        finally { btn.disabled = false; }
-        return;
-      }
+      if (btn.dataset.act === 'send') { toggleSlot(card, 'send', () => sendForm(inv)); return; }
       toggleSlot(card, 'record', () => {
         const f = $('#recordTpl').content.firstElementChild.cloneNode(true);
         f.amount.value = inv.balance;
@@ -783,7 +837,7 @@
         <label class="rem-row${picked.has(i.number) ? ' on' : ''}${isDefaulter(i) ? ' is-defaulter' : ''}">
           <input type="checkbox" value="${esc(i.number)}" ${picked.has(i.number) ? 'checked' : ''} ${i.client_email || i.project_code ? '' : 'disabled'} />
           <div><strong>${esc(i.client_name)}</strong><span class="muted"><span class="mono">${esc(i.number)}</span>${i.client_email ? ' · ' + esc(i.client_email) : i.project_code ? '' : ' · no email'}</span></div>
-          <div class="adm-right"><strong>${kes(i.balance)}</strong><span class="${dueClass(i)}">${dueText(i)}</span></div>
+          <div class="adm-right"><strong>${kes(i.due_now || i.balance)}</strong><span class="${dueClass(i)}">${i.requested ? `of ${kes(i.balance)} · ` : ''}${dueText(i)}</span></div>
           <div class="adm-right rem-last"><span class="muted">${i.reminded_at ? 'Reminded ' + ago(i.reminded_at) : 'Not reminded yet'}</span></div>
         </label>`).join('')
         : empty(rFilter === 'overdue' ? 'Nothing overdue. Nice.' : rFilter === 'defaulters' ? 'No defaulters.' : rFilter === 'never' ? 'Every pending invoice has had a reminder.' : 'Nothing pending. Everyone is paid up.');
