@@ -764,6 +764,8 @@ button.adm-stat:hover { border-color: var(--ink); }
 .adm-slot:empty { display: none; }
 .adm-inline { border-top: 1px dashed var(--border); padding-top: 18px; display: grid; gap: 18px; }
 .adm-inline input[type=range] { accent-color: var(--green); width: 100%; }
+.adm-inline-title { margin: 0; font-size: 14px; font-weight: 600; }
+.adm-inline-title .muted { font-weight: 400; }
 .adm-quick { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-top: 6px; }
 .due-date { margin-top: 8px; }
 .adm-table > div { display: grid; grid-template-columns: 1.1fr 2fr 1fr 0.8fr 1.4fr; gap: 14px; align-items: center; padding: 13px 0; border-bottom: 1px solid var(--border); font-size: 14px; }

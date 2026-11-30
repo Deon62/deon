@@ -49,17 +49,19 @@ const Admin = {
   },
 
   /* Shows the last copy of a GET straight away (so pages open instantly, even while the server wakes up),
-     then fetches it fresh and draws again only if it changed. draw(data) may run twice.
+     then fetches it fresh and draws again only if it changed. draw(data, refresh) may run twice:
+     refresh is true when it's the background update after the saved copy, so open forms should be kept.
      Only the first load of each path uses the saved copy; later loads (after you change something) wait for fresh data. */
   seen: new Set(),
   async live(path, draw) {
     const k = 'deon.c:' + path, old = localStorage.getItem(k), first = !this.seen.has(path);
     this.seen.add(path);
-    if (old && first) { try { draw(JSON.parse(old)); } catch {} }
+    const drewSaved = !!(old && first);
+    if (drewSaved) { try { draw(JSON.parse(old), false); } catch {} }
     const data = await api(path, { admin: true });
     const fresh = JSON.stringify(data);
     try { localStorage.setItem(k, fresh); } catch {}
-    if (!first || fresh !== old) draw(data);
+    if (!first || fresh !== old) draw(data, drewSaved);
     return data;
   },
 
@@ -144,6 +146,22 @@ const Admin = {
       else gate.hidden = false;
     });
   },
+};
+
+/* Redraws a list of cards without losing forms open in them (and what's typed there).
+   Cards are matched by data-number or data-code. Used when fresh data arrives in the background. */
+const keepSlots = (list, draw) => {
+  const id = (card) => card?.dataset.number || card?.dataset.code;
+  const open = $$('.adm-slot', list).filter((s) => s.dataset.open)
+    .map((s) => ({ id: id(s.closest('[data-number],[data-code]')), key: s.dataset.open, nodes: [...s.childNodes] }));
+  const focused = document.activeElement;
+  draw();
+  for (const o of open) {
+    const card = $$('[data-number],[data-code]', list).find((c) => id(c) === o.id);
+    const slot = card && $('.adm-slot', card);
+    if (slot) { slot.dataset.open = o.key; slot.append(...o.nodes); }
+  }
+  if (focused && focused !== document.body && list.contains(focused)) focused.focus({ preventScroll: true });
 };
 
 /* Today as YYYY-MM-DD in local time (for date inputs). */

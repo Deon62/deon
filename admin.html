@@ -325,6 +325,7 @@
 
   <template id="sendTpl">
     <form class="form adm-inline" novalidate>
+      <p class="adm-inline-title">Email the invoice <span class="muted">· ask for all of it or part now</span></p>
       <div class="form-row">
         <div class="field"><label>Ask for now</label><div class="prefix-input"><span>KES</span><input name="amount" type="number" min="1" step="1" inputmode="numeric" /></div>
           <p class="field-hint adm-quick" data-quick></p></div>
@@ -338,6 +339,7 @@
 
   <template id="recordTpl">
     <form class="form adm-inline" novalidate>
+      <p class="adm-inline-title">Record a payment you received <span class="muted">· cash, bank or M-Pesa sent directly</span></p>
       <div class="form-row">
         <div class="field"><label>Amount received</label><div class="prefix-input"><span>KES</span><input name="amount" type="number" min="1" step="1" inputmode="numeric" /></div></div>
         <div class="field"><label>Method</label><select name="method"><option>Bank transfer</option><option>Cash</option><option>M-Pesa</option><option>Other</option></select></div>
@@ -541,9 +543,9 @@
       });
     };
     const loadProjects = async () => {
-      await Admin.live('/api/admin/projects', (d) => {
+      await Admin.live('/api/admin/projects', (d, refresh) => {
         projects = d;
-        if (view === 'projects') renderProjects();
+        if (view === 'projects') refresh ? keepSlots($('#projectList'), renderProjects) : renderProjects();
         fillProjectSelect();
       }).catch((e) => toast(e.message));
       return projects;
@@ -748,7 +750,7 @@
     };
     const loadMoney = async () => {
       if (!projects.length) loadProjects();
-      await Admin.live('/api/admin/invoices', (d) => { invoices = d; renderMoney(); }).catch((e) => toast(e.message));
+      await Admin.live('/api/admin/invoices', (d, refresh) => { invoices = d; refresh ? keepSlots($('#moneyList'), renderMoney) : renderMoney(); }).catch((e) => toast(e.message));
       if (sendFor) { // came from "Ask for payment" on a project: open the email form on its pending invoice
         const inv = invoices.find((i) => i.project_code === sendFor && i.balance > 0);
         sendFor = null;
@@ -834,7 +836,7 @@
       if (btn.dataset.act === 'send') { toggleSlot(card, 'send', () => sendForm(inv)); return; }
       toggleSlot(card, 'record', () => {
         const f = $('#recordTpl').content.firstElementChild.cloneNode(true);
-        f.amount.value = inv.balance;
+        f.amount.value = inv.requested || inv.balance; // the part you asked for, if you asked for part
         if (!inv.client_email) { f.send_receipt.checked = false; f.send_receipt.disabled = true; }
         f.addEventListener('submit', async (ev) => {
           ev.preventDefault();
