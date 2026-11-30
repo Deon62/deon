@@ -506,3 +506,196 @@ $$('[data-year]').forEach((el) => (el.textContent = new Date().getFullYear()));
   document.documentElement.addEventListener('pointerleave', clear);
   addEventListener('pointerup', (e) => e.pointerType === 'touch' && clear());
 })();
+
+/* ── Custom dropdowns and date picker ──
+   Every <select> and <input type="date"> on the site is shown as a custom control. The real field stays in the
+   form (hidden), so form.field.value, change events, form reset and labels keep working. Fields added later
+   (forms inside cards, dialogs) are picked up automatically. */
+(() => {
+  const SEL_VALUE = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value');
+  const SEL_INDEX = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'selectedIndex');
+  const IN_VALUE = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
+  const CHEVRON = '<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 4.5L6 8L9.5 4.5"/></svg>';
+  const TICK = '<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 6.2l2.3 2.3 4.7-5"/></svg>';
+  const ARROW = (d) => `<svg viewBox="0 0 12 12" aria-hidden="true"><path d="${d === 'prev' ? 'M7.5 2.5L4 6l3.5 3.5' : 'M4.5 2.5L8 6l-3.5 3.5'}"/></svg>`;
+  let open = null; // the control whose menu is open
+  /* Safety net: if code changes a field's value in a way the control didn't see, catch up. */
+  const live = new Set();
+  setInterval(() => { if (!document.hidden) live.forEach((c) => { if (!c.el.isConnected) live.delete(c); else if (c.el.value !== c.shown) c.draw(); }); }, 500);
+  document.addEventListener('mousedown', (e) => { if (open && !open.host.contains(e.target)) open.close(); });
+  document.addEventListener('focusin', (e) => { if (open && !open.host.contains(e.target)) open.close(); });
+
+  /* Fires the events code listens for, as if the user changed the real field. */
+  const fire = (el) => { el.dispatchEvent(new Event('input', { bubbles: true })); el.dispatchEvent(new Event('change', { bubbles: true })); };
+  /* Keeps the custom control hidden/disabled along with the real field. */
+  const mirror = (el, host, btn, draw) => {
+    const sync = () => { host.hidden = el.hidden; btn.disabled = el.disabled; draw(); };
+    new MutationObserver(sync).observe(el, { attributes: true, attributeFilter: ['hidden', 'disabled', 'min', 'max'] });
+    el.form?.addEventListener('reset', () => setTimeout(draw));
+    el.addEventListener('focus', () => btn.focus()); // e.g. clicking its <label>
+    sync();
+  };
+  const place = (host, menu) => { // open upwards when there's no room below
+    menu.classList.remove('up');
+    const r = host.getBoundingClientRect(), h = menu.offsetHeight;
+    if (r.bottom + h + 12 > innerHeight && r.top - h - 12 > 0) menu.classList.add('up');
+  };
+
+  /* ── Dropdown ── */
+  const enhanceSelect = (sel) => {
+    if (sel._ui || sel.multiple) return;
+    const host = document.createElement('div');
+    host.className = 'cs';
+    host.innerHTML = `<button type="button" class="cs-btn" aria-haspopup="listbox" aria-expanded="false"><span class="cs-val"></span>${CHEVRON}</button><ul class="cs-menu" role="listbox" tabindex="-1" hidden></ul>`;
+    sel.classList.add('cs-native');
+    sel.tabIndex = -1;
+    sel.setAttribute('aria-hidden', 'true');
+    sel.after(host);
+    const btn = $('.cs-btn', host), menu = $('.cs-menu', host);
+    if (sel.id) { btn.id = sel.id + '-ui'; $$(`label[for="${CSS.escape(sel.id)}"]`).forEach((l) => l.htmlFor = btn.id); }
+    let at = 0;
+    const opts = () => [...sel.options].filter((o) => !o.hidden);
+    const draw = () => {
+      const cur = sel.options[SEL_INDEX.get.call(sel)];
+      if (sel._ui) live.forEach((c) => { if (c.el === sel) c.shown = SEL_VALUE.get.call(sel); });
+      $('.cs-val', host).textContent = cur ? cur.text : '';
+      host.classList.toggle('empty', !cur || cur.value === '');
+      if (!menu.hidden) list();
+    };
+    const list = () => {
+      const o = opts(), v = SEL_VALUE.get.call(sel);
+      menu.innerHTML = o.map((x, i) => `<li role="option" data-i="${i}" aria-selected="${x.value === v}" class="${i === at ? 'focus' : ''}${x.disabled ? ' off' : ''}"><span>${esc(x.text)}</span>${TICK}</li>`).join('');
+      menu.querySelector('.focus')?.scrollIntoView({ block: 'nearest' });
+    };
+    const close = (refocus) => { menu.hidden = true; btn.setAttribute('aria-expanded', 'false'); host.classList.remove('open'); if (open?.host === host) open = null; if (refocus) btn.focus(); };
+    const show = () => {
+      if (open) open.close();
+      open = { host, close };
+      at = Math.max(0, opts().findIndex((x) => x.value === SEL_VALUE.get.call(sel)));
+      menu.hidden = false; list(); place(host, menu);
+      btn.setAttribute('aria-expanded', 'true'); host.classList.add('open'); menu.focus();
+    };
+    const pick = (i) => {
+      const o = opts()[i]; if (!o || o.disabled) return;
+      close(true);
+      if (o.value !== SEL_VALUE.get.call(sel)) { SEL_INDEX.set.call(sel, [...sel.options].indexOf(o)); draw(); fire(sel); }
+    };
+    btn.addEventListener('click', () => menu.hidden ? show() : close());
+    btn.addEventListener('keydown', (e) => { if (['ArrowDown', 'ArrowUp', 'Enter', ' '].includes(e.key)) { e.preventDefault(); show(); } });
+    menu.addEventListener('click', (e) => { const li = e.target.closest('li'); if (li) pick(Number(li.dataset.i)); });
+    menu.addEventListener('keydown', (e) => {
+      const n = opts().length;
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); at = (at + (e.key === 'ArrowDown' ? 1 : -1) + n) % n; list(); }
+      else if (e.key === 'Home' || e.key === 'End') { e.preventDefault(); at = e.key === 'Home' ? 0 : n - 1; list(); }
+      else if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pick(at); }
+      else if (e.key === 'Escape') { e.preventDefault(); close(true); }
+      else if (e.key === 'Tab') close();
+      else if (e.key.length === 1) { // jump to the first option starting with that letter
+        const i = opts().findIndex((x, j) => j > at && x.text.toLowerCase().startsWith(e.key.toLowerCase()));
+        const k = i >= 0 ? i : opts().findIndex((x) => x.text.toLowerCase().startsWith(e.key.toLowerCase()));
+        if (k >= 0) { at = k; list(); }
+      }
+    });
+    // Code that rewrites the options (and sets the value with them) redraws via the observer; plain value
+    // changes are caught on 'change' or by the safety net above.
+    sel.addEventListener('change', draw);
+    new MutationObserver(draw).observe(sel, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['selected', 'label'] });
+    sel._ui = { open: show, close, draw };
+    const ctl = { el: sel, shown: null, draw: () => { draw(); ctl.shown = sel.value; } };
+    live.add(ctl);
+    mirror(sel, host, btn, draw);
+  };
+
+  /* ── Date picker ── */
+  const ymd = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  const parse = (v) => /^\d{4}-\d{2}-\d{2}$/.test(v || '') ? new Date(v + 'T00:00') : null;
+  const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+  const enhanceDate = (inp) => {
+    if (inp._ui) return;
+    const host = document.createElement('div');
+    host.className = 'cs cd';
+    host.innerHTML = `<button type="button" class="cs-btn" aria-haspopup="dialog" aria-expanded="false"><span class="cs-val"></span><svg viewBox="0 0 16 16" aria-hidden="true" class="cd-ico"><rect x="2" y="3.5" width="12" height="10.5" rx="2"/><path d="M2 7h12M5.5 2v3M10.5 2v3"/></svg></button>
+      <div class="cs-menu cd-pop" role="dialog" aria-label="Choose a date" tabindex="-1" hidden>
+        <div class="cd-head"><button type="button" class="cd-nav" data-m="-1" aria-label="Previous month">${ARROW('prev')}</button><strong class="cd-title"></strong><button type="button" class="cd-nav" data-m="1" aria-label="Next month">${ARROW('next')}</button></div>
+        <div class="cd-week"><span>Mo</span><span>Tu</span><span>We</span><span>Th</span><span>Fr</span><span>Sa</span><span>Su</span></div>
+        <div class="cd-grid" role="grid"></div>
+        <div class="cd-foot"><button type="button" class="adm-link cd-today">Today</button><button type="button" class="adm-link cd-clear">Clear</button></div>
+      </div>`;
+    inp.classList.add('cs-native');
+    inp.tabIndex = -1;
+    inp.setAttribute('aria-hidden', 'true');
+    inp.after(host);
+    const btn = $('.cs-btn', host), pop = $('.cd-pop', host), grid = $('.cd-grid', host);
+    if (inp.id) { btn.id = inp.id + '-ui'; $$(`label[for="${CSS.escape(inp.id)}"]`).forEach((l) => l.htmlFor = btn.id); }
+    let view = new Date(), at = null; // month shown, day with keyboard focus
+    const val = () => IN_VALUE.get.call(inp);
+    const limits = () => [parse(inp.min), parse(inp.max)];
+    const allowed = (d) => { const [lo, hi] = limits(); return (!lo || d >= lo) && (!hi || d <= hi); };
+    const draw = () => {
+      const d = parse(val());
+      if (inp._ui) live.forEach((c) => { if (c.el === inp) c.shown = val(); });
+      $('.cs-val', host).textContent = d ? fmtDate(d) : (inp.placeholder || 'Pick a date');
+      host.classList.toggle('empty', !d);
+      $('.cd-clear', host).hidden = !d || inp.required;
+      if (!pop.hidden) cal();
+    };
+    const cal = () => {
+      const y = view.getFullYear(), m = view.getMonth(), today = ymd(new Date()), cur = val();
+      $('.cd-title', host).textContent = `${MONTHS[m]} ${y}`;
+      const first = (new Date(y, m, 1).getDay() + 6) % 7, days = new Date(y, m + 1, 0).getDate();
+      const [lo, hi] = limits();
+      $('[data-m="-1"]', host).disabled = !!lo && new Date(y, m, 0) < lo;
+      $('[data-m="1"]', host).disabled = !!hi && new Date(y, m + 1, 1) > hi;
+      let html = '<span></span>'.repeat(first);
+      for (let i = 1; i <= days; i++) {
+        const d = new Date(y, m, i), k = ymd(d), ok = allowed(d);
+        html += `<button type="button" role="gridcell" data-d="${k}" class="${k === today ? 'today' : ''}${k === cur ? ' on' : ''}${k === at ? ' focus' : ''}" ${ok ? '' : 'disabled'} tabindex="${k === at ? 0 : -1}" aria-label="${fmtDate(d)}" aria-selected="${k === cur}">${i}</button>`;
+      }
+      grid.innerHTML = html;
+    };
+    const close = (refocus) => { pop.hidden = true; btn.setAttribute('aria-expanded', 'false'); host.classList.remove('open'); if (open?.host === host) open = null; if (refocus) btn.focus(); };
+    const show = () => {
+      if (open) open.close();
+      open = { host, close };
+      const d = parse(val()) || limits()[0] && limits()[0] > new Date() && limits()[0] || new Date();
+      view = new Date(d.getFullYear(), d.getMonth(), 1); at = ymd(d);
+      pop.hidden = false; cal(); place(host, pop);
+      btn.setAttribute('aria-expanded', 'true'); host.classList.add('open');
+      (grid.querySelector('.focus') || pop).focus();
+    };
+    const set = (k) => { close(true); if (k !== val()) { IN_VALUE.set.call(inp, k); draw(); fire(inp); } };
+    const move = (days) => {
+      const d = parse(at) || new Date(); d.setDate(d.getDate() + days);
+      at = ymd(d); view = new Date(d.getFullYear(), d.getMonth(), 1); cal(); grid.querySelector('.focus')?.focus();
+    };
+    btn.addEventListener('click', () => pop.hidden ? show() : close());
+    btn.addEventListener('keydown', (e) => { if (e.key === 'ArrowDown') { e.preventDefault(); show(); } });
+    $$('.cd-nav', host).forEach((b) => b.addEventListener('click', () => { view = new Date(view.getFullYear(), view.getMonth() + Number(b.dataset.m), 1); cal(); }));
+    grid.addEventListener('click', (e) => { const b = e.target.closest('[data-d]'); if (b && !b.disabled) set(b.dataset.d); });
+    $('.cd-today', host).addEventListener('click', () => { const t = new Date(); t.setHours(0, 0, 0, 0); if (allowed(t)) set(ymd(t)); else { view = new Date(t.getFullYear(), t.getMonth(), 1); cal(); } });
+    $('.cd-clear', host).addEventListener('click', () => set(''));
+    pop.addEventListener('keydown', (e) => {
+      const k = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -7, ArrowDown: 7 }[e.key];
+      if (k && e.target.closest('.cd-grid')) { e.preventDefault(); move(k); }
+      else if (e.key === 'PageUp' || e.key === 'PageDown') { e.preventDefault(); const d = parse(at) || new Date(); d.setMonth(d.getMonth() + (e.key === 'PageUp' ? -1 : 1)); move(Math.round((d - (parse(at) || new Date())) / 864e5)); }
+      else if (e.key === 'Escape') { e.preventDefault(); close(true); }
+    });
+    pop.addEventListener('focusout', (e) => { if (!host.contains(e.relatedTarget) && e.relatedTarget) close(); });
+    Object.defineProperty(inp, 'value', { configurable: true, get() { return IN_VALUE.get.call(inp); }, set(v) { IN_VALUE.set.call(inp, v); draw(); } });
+    inp.showPicker = show;
+    inp._ui = { open: show, close, draw };
+    const ctl = { el: inp, shown: null, draw: () => { draw(); ctl.shown = inp.value; } };
+    live.add(ctl);
+    mirror(inp, host, btn, draw);
+  };
+
+  const scan = (root) => {
+    if (root.nodeType !== 1) return;
+    if (root.matches('select')) enhanceSelect(root);
+    else if (root.matches('input[type=date]')) enhanceDate(root);
+    root.querySelectorAll?.('select, input[type=date]').forEach((el) => el.matches('select') ? enhanceSelect(el) : enhanceDate(el));
+  };
+  scan(document.body);
+  new MutationObserver((list) => list.forEach((m) => m.addedNodes.forEach(scan))).observe(document.body, { childList: true, subtree: true });
+  window.enhanceFields = scan; // for fields built before they're added to the page
+})();

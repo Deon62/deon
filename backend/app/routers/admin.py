@@ -14,9 +14,10 @@ from .. import emails, sms
 from ..config import get_settings
 from ..db import get_db
 from ..demo import DEMO_CODE, seed_demo
-from ..models import SECTIONS, Invoice, Payment, Project, ProjectUpdate, Quote, Reminder, Sms, TeamMember, unique_emails
+from ..models import SECTIONS, ClientInfo, Invoice, Payment, Project, ProjectUpdate, Quote, Reminder, Sms, TeamMember, unique_emails
 from .public import mark_success
 from ..schemas import (
+    ClientPhoneIn,
     DefaulterIn,
     EmailIn,
     EmailPreviewIn,
@@ -72,7 +73,8 @@ def _needs(path: str, method: str) -> set[str] | None:
     if part == "invoices":
         return {"money"}
     if part == "clients":
-        return {"clients", "emails"}  # the email composer picks from the client list
+        # The email composer reads the client list; changing a client needs the Clients section.
+        return {"clients", "emails"} if method == "GET" else {"clients"}
     if part in ("quotes", "payments", "reminders", "emails", "sms"):
         return {part}
     return set()  # team, email-test
@@ -255,6 +257,13 @@ def list_invoices(db: Session = Depends(get_db)):
     return [_invoice_out(i) for i in rows]
 
 
+@router.get("/invoices/contacts")
+def invoice_contacts(db: Session = Depends(get_db)) -> list[dict]:
+    """Everyone with an email (clients, their teams, quote requests), to pick who an invoice goes to."""
+    return sorted(({"name": c["name"] or c["email"].split("@")[0], "email": c["email"], "company": c["company"],
+                    "team_of": c["team_of"]} for c in _client_book(db).values()), key=lambda c: c["name"].lower())
+
+
 @router.get("/invoices/next-number")
 def next_invoice_number(db: Session = Depends(get_db)) -> dict:
     return {"number": next_number(db, Invoice.number, "INV")}
@@ -337,8 +346,9 @@ def send_invoice(number: str, bg: BackgroundTasks, body: InvoiceSendIn | None = 
         raise HTTPException(404, "Invoice not found.")
     if not inv.balance:
         raise HTTPException(409, "This invoice is paid in full.")
-    if not inv.recipients:
-        raise HTTPException(422, "This invoice has no email address. Add one to its project first.")
+    to = unique_emails(str(e) for e in body.to) if body.to else inv.recipients
+    if not to:
+        raise HTTPException(422, "Add at least one email address to send it to.")
     if body.amount and body.amount > inv.balance:
         raise HTTPException(422, f"That's more than the pending amount ({inv.balance:,}).")
     if body.amount and body.amount < inv.balance:
@@ -347,9 +357,13 @@ def send_invoice(number: str, bg: BackgroundTasks, body: InvoiceSendIn | None = 
         inv.request_amount, inv.request_paid = None, 0
     if body.due_date:
         inv.due_date = body.due_date
+    if body.to and body.save_contacts:
+        inv.client_email = to[0]
+        if inv.project:
+            inv.project.client_email, inv.project.extra_emails = to[0], to[1:]
     db.commit()
-    bg.add_task(emails.send, inv.recipients, *emails.invoice_issued({**_invoice_email(inv), "note": body.note.strip()}))
-    return {"to": inv.recipients, "invoice": _invoice_out(inv).model_dump(mode="json")}
+    bg.add_task(emails.send, to, *emails.invoice_issued({**_invoice_email(inv), "note": body.note.strip()}))
+    return {"to": to, "saved": bool(body.to and body.save_contacts), "invoice": _invoice_out(inv).model_dump(mode="json")}
 
 
 @router.post("/invoices/{number}/payments", response_model=InvoiceOut, status_code=201)
@@ -609,7 +623,41 @@ def _client_book(db: Session) -> dict[str, dict]:
         for x in r.recipients or []:
             if (c := book.get(str(x).lower())):
                 c["last_emailed_at"] = _aware(r.created_at)
+    found = _phone_book(db, saved=False)
+    for key, c in book.items():
+        c["phone"] = normalise_phone(c["phone"]) or found.get(key, "")
+        c["phone_saved"] = False
+    for info in db.scalars(select(ClientInfo)).all():
+        if (c := book.get(info.email)) and info.phone:
+            c["phone"], c["phone_saved"] = info.phone, True
     return book
+
+
+def _saved_phones(db: Session) -> dict[str, str]:
+    return {i.email: i.phone for i in db.scalars(select(ClientInfo)).all() if i.phone}
+
+
+def _save_phone(db: Session, email: str, phone: str) -> None:
+    email = email.strip().lower()
+    info = db.scalar(select(ClientInfo).where(ClientInfo.email == email))
+    if not info:
+        info = ClientInfo(email=email)
+        db.add(info)
+    info.phone = phone
+
+
+@router.put("/clients/phone")
+def set_client_phone(body: ClientPhoneIn, db: Session = Depends(get_db)) -> dict:
+    """Save (or clear) a client's phone number. It's used for SMS before any number found elsewhere."""
+    phone = ""
+    if body.phone.strip():
+        phone = normalise_phone(body.phone)
+        if not phone:
+            raise HTTPException(422, "Enter a Kenyan mobile number, like 0712 345 678.")
+    _save_phone(db, str(body.email), phone)
+    db.commit()
+    c = _client_book(db).get(str(body.email).lower())
+    return {"email": str(body.email), "phone": c["phone"] if c else phone, "phone_saved": bool(phone)}
 
 
 @router.get("/clients")
@@ -664,8 +712,9 @@ SMS_TEMPLATE = ("Hi {name}, a reminder that {amount} on invoice {invoice} is {du
                 "Pay with M-Pesa: {link} - Deon")
 
 
-def _phone_book(db: Session) -> dict[str, str]:
-    """Best known phone for each email: from invoices, quotes and M-Pesa payments (newest wins)."""
+def _phone_book(db: Session, saved: bool = True) -> dict[str, str]:
+    """Best known phone for each email: one you saved on the Clients page, else the newest from
+    invoices, quotes and M-Pesa payments."""
     book: dict[str, str] = {}
     rows = [(i.client_email, i.client_phone, i.created_at) for i in db.scalars(select(Invoice)).all()]
     rows += [(q.email, q.phone, q.created_at) for q in db.scalars(select(Quote)).all()]
@@ -673,11 +722,18 @@ def _phone_book(db: Session) -> dict[str, str]:
     for email, phone, _ in sorted(rows, key=lambda r: _aware(r[2])):
         if email and (ph := normalise_phone(phone or "")):
             book[email.strip().lower()] = ph
+    if saved:
+        book.update(_saved_phones(db))
     return book
 
 
-def _invoice_phone(inv: Invoice, book: dict[str, str]) -> str:
-    """The invoice's phone, else whoever paid it by M-Pesa, else the client's phone from elsewhere."""
+def _invoice_phone(inv: Invoice, book: dict[str, str], saved: dict[str, str] | None = None) -> str:
+    saved = saved or {}
+    """The number you saved for the client, else the invoice's phone, else whoever paid it by M-Pesa,
+    else the client's phone from elsewhere."""
+    for e in inv.recipients:
+        if (ph := saved.get(e.lower())):
+            return ph
     if ph := normalise_phone(inv.client_phone or ""):
         return ph
     for p in sorted(inv.payments, key=lambda p: _aware(p.created_at), reverse=True):
@@ -729,13 +785,13 @@ async def sms_balance() -> dict:
 @router.get("/sms/reminders")
 def sms_reminder_list(db: Session = Depends(get_db)) -> list[dict]:
     """Every invoice with money pending, with the phone number a reminder would go to."""
-    book = _phone_book(db)
+    book, saved = _phone_book(db), _saved_phones(db)
     rows = db.scalars(select(Invoice).options(selectinload(Invoice.payments), selectinload(Invoice.project))).all()
     out = []
     for inv in rows:
         if not inv.balance or (inv.project and inv.project.code == DEMO_CODE):
             continue
-        out.append({"number": inv.number, "client_name": inv.client_name, "phone": _invoice_phone(inv, book),
+        out.append({"number": inv.number, "client_name": inv.client_name, "phone": _invoice_phone(inv, book, saved),
                     "balance": inv.balance, "due_now": inv.due_now, "requested": inv.requested,
                     "due_date": inv.due_date.isoformat() if inv.due_date else None, "defaulter": inv.defaulter,
                     "reminded_at": _aware(inv.reminded_at).isoformat() if inv.reminded_at else None,
@@ -762,17 +818,19 @@ async def send_sms_reminders(body: SmsReminderIn, request: Request, db: Session 
     want = {i.number.strip().upper(): i.phone for i in body.invoices}
     rows = db.scalars(select(Invoice).where(Invoice.number.in_(want))
                       .options(selectinload(Invoice.payments), selectinload(Invoice.project))).all()
-    book = _phone_book(db)
+    book, saved = _phone_book(db), _saved_phones(db)
     jobs, skipped = [], []
     for inv in rows:
         typed = want[inv.number].strip()
-        phone = normalise_phone(typed) if typed else _invoice_phone(inv, book)
+        phone = normalise_phone(typed) if typed else _invoice_phone(inv, book, saved)
         if not inv.balance or not phone:
             skipped.append({"number": inv.number, "error": "Paid in full." if not inv.balance else
                             "Not a valid Safaricom/Airtel number." if typed else "No phone number."})
             continue
         if typed and normalise_phone(inv.client_phone or "") != phone:
             inv.client_phone = phone  # remember it (or the correction) for next time
+            if inv.recipients:
+                _save_phone(db, inv.recipients[0], phone)
         jobs.append((inv, phone, _sms_text(body.template, inv)))
     results = await sms.send_many([(ph, text) for _, ph, text in jobs])
     sent, failed = [], []
@@ -792,11 +850,9 @@ async def send_sms_reminders(body: SmsReminderIn, request: Request, db: Session 
 @router.get("/sms/contacts")
 def sms_contacts(db: Session = Depends(get_db)) -> list[dict]:
     """Clients with a phone number we know, for writing your own SMS."""
-    phones = _phone_book(db)
     out = []
     for c in _client_book(db).values():
-        ph = normalise_phone(c["phone"] or "") or phones.get(c["email"].lower())
-        if ph:
+        if ph := c["phone"]:
             out.append({"name": c["name"] or c["email"].split("@")[0], "phone": ph, "email": c["email"],
                         "owing": c["balance"] > 0, "active": any(p["status"] == "active" for p in c["projects"])})
     return sorted(out, key=lambda c: c["name"].lower())

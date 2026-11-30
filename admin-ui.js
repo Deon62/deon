@@ -164,6 +164,58 @@ const keepSlots = (list, draw) => {
   if (focused && focused !== document.body && list.contains(focused)) focused.focus({ preventScroll: true });
 };
 
+/* An editable "To" list of emails: chips you can remove, type any address, or pick from contacts
+   ([{ email, name, company? }], or a function returning a promise of them) as you type.
+   Returns { emails() , typedOk() }. onChange runs whenever the list changes. */
+const emailPicker = (host, { initial = [], contacts = [], onChange = () => {} }) => {
+  const RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+  host.classList.add('rcpt-wrap');
+  host.innerHTML = '<div class="rcpt"><div class="rcpt-chips"></div><input class="rcpt-in" autocomplete="off" placeholder="Type a name or email" role="combobox" aria-expanded="false" aria-label="Send to" /></div><ul class="dd-menu rcpt-suggest" role="listbox" hidden></ul>';
+  const box = $('.rcpt', host), chips = $('.rcpt-chips', host), input = $('.rcpt-in', host), menu = $('.rcpt-suggest', host);
+  const list = new Map(); // lower-case email -> { email, name }
+  let book = [], hits = [], focus = 0;
+  Promise.resolve(typeof contacts === 'function' ? contacts() : contacts).then((b) => { book = b || []; for (const r of list.values()) if (!r.name) r.name = known(r.email)?.name || ''; draw(); }).catch(() => {});
+  const known = (email) => book.find((c) => c.email.toLowerCase() === email.toLowerCase());
+  const add = (email, name = '') => { email = email.trim(); if (!RE.test(email)) return false; const c = known(email); list.set(email.toLowerCase(), { email: c?.email || email, name: name || c?.name || '' }); return true; };
+  const draw = () => {
+    chips.innerHTML = [...list.values()].map((r) => `<span class="rcpt-chip" title="${esc(r.email)}">${esc(r.name ? `${r.name} · ${r.email}` : r.email)}<button type="button" data-rm="${esc(r.email.toLowerCase())}" aria-label="Remove ${esc(r.email)}"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M3 3l6 6M9 3l-6 6"/></svg></button></span>`).join('');
+    host.closest('.field')?.classList.remove('invalid');
+  };
+  const changed = () => { draw(); onChange(); };
+  const suggest = () => {
+    const q = input.value.trim().toLowerCase();
+    hits = q ? book.filter((c) => !list.has(c.email.toLowerCase()) && [c.name, c.email, c.company, c.team_of].some((f) => String(f || '').toLowerCase().includes(q))).slice(0, 7) : [];
+    if (RE.test(input.value.trim()) && !known(input.value.trim()) && !list.has(input.value.trim().toLowerCase())) hits.push({ email: input.value.trim(), name: '', raw: true });
+    focus = Math.min(focus, Math.max(0, hits.length - 1));
+    menu.hidden = !hits.length;
+    input.setAttribute('aria-expanded', String(!menu.hidden));
+    menu.innerHTML = hits.map((c, i) => `<li role="option" data-i="${i}" class="${i === focus ? 'focus' : ''}"><span>${c.raw ? `Add <strong>${esc(c.email)}</strong>` : `${esc(c.name)} <em class="muted">${esc(c.email)}</em>`}</span>${c.team_of ? `<em>${esc(c.team_of)}'s team</em>` : c.company ? `<em>${esc(c.company)}</em>` : ''}</li>`).join('');
+  };
+  const pick = (i) => { const c = hits[i]; if (!c) return; add(c.email, c.name); input.value = ''; focus = 0; suggest(); changed(); input.focus(); };
+  const commit = () => {
+    const parts = input.value.split(/[\s,;]+/).filter(Boolean);
+    if (!parts.length) return true;
+    const bad = parts.filter((x) => !add(x));
+    input.value = bad.join(', ');
+    changed(); suggest();
+    if (bad.length) { toast(`That doesn't look like an email: ${bad[0]}`); return false; }
+    return true;
+  };
+  input.addEventListener('input', () => { if (/[,;\s]$/.test(input.value) && input.value.trim()) { commit(); return; } focus = 0; suggest(); });
+  input.addEventListener('keydown', (e) => {
+    if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && hits.length) { e.preventDefault(); focus = (focus + (e.key === 'ArrowDown' ? 1 : -1) + hits.length) % hits.length; suggest(); }
+    else if (e.key === 'Enter') { e.preventDefault(); hits.length ? pick(focus) : commit(); }
+    else if (e.key === 'Escape') { menu.hidden = true; }
+    else if (e.key === 'Backspace' && !input.value && list.size) { list.delete([...list.keys()].pop()); changed(); }
+  });
+  input.addEventListener('blur', () => setTimeout(() => { menu.hidden = true; if (RE.test(input.value.trim())) commit(); }, 150));
+  menu.addEventListener('mousedown', (e) => { const li = e.target.closest('li'); if (li) { e.preventDefault(); pick(Number(li.dataset.i)); } });
+  box.addEventListener('click', (e) => { const rm = e.target.closest('[data-rm]'); if (rm) { list.delete(rm.dataset.rm); changed(); } input.focus(); });
+  initial.forEach((x) => typeof x === 'string' ? add(x) : add(x.email, x.name));
+  draw();
+  return { emails: () => [...list.values()].map((r) => r.email), typedOk: commit };
+};
+
 /* Today as YYYY-MM-DD in local time (for date inputs). */
 const localToday = () => new Date(Date.now() - new Date().getTimezoneOffset() * 6e4).toISOString().slice(0, 10);
 
@@ -174,10 +226,11 @@ const customDue = (select) => {
   const input = document.createElement('input');
   Object.assign(input, { type: 'date', hidden: true, className: 'due-date', min: localToday() });
   input.setAttribute('aria-label', 'Due date');
-  select.after(input);
+  // After the select's custom control, if it has one (see script.js), so the date shows under it.
+  (select.nextElementSibling?.classList.contains('cs') ? select.nextElementSibling : select).after(input);
   const sync = () => {
     input.hidden = select.value !== 'custom';
-    if (!input.hidden) { input.focus(); try { input.showPicker(); } catch {} }
+    if (!input.hidden) setTimeout(() => { try { input.showPicker(); } catch { input.focus(); } }); // after the picker shows
   };
   select.addEventListener('change', sync);
   select.form?.addEventListener('reset', () => setTimeout(() => { input.value = ''; input.hidden = true; }));
@@ -190,6 +243,43 @@ const customDue = (select) => {
     body() { return this.custom ? { due_date: input.value } : { due_days: Number(select.value) }; },
   };
 };
+
+/* In-page dialog with one text field. Resolves the typed value, '' when cleared (if allowClear), or null when cancelled.
+   check(value) may return an error message to show instead of closing. */
+const promptUI = ({ title, label = '', value = '', placeholder = '', hint = '', ok = 'Save', allowClear = false, clearText = 'Remove', inputmode = 'text', check }) => new Promise((resolve) => {
+  const wrap = document.createElement('div');
+  wrap.className = 'adm-modal';
+  wrap.innerHTML = `
+    <form class="adm-modal-card form" role="dialog" aria-modal="true" aria-labelledby="pTitle" novalidate>
+      <h2 id="pTitle">${esc(title)}</h2>
+      <div class="field"><label for="pIn">${esc(label)}</label><input id="pIn" value="${esc(value)}" placeholder="${esc(placeholder)}" inputmode="${inputmode}" autocomplete="off" />
+        <p class="field-hint" data-hint>${esc(hint)}</p></div>
+      <div class="adm-modal-actions">
+        ${allowClear ? `<button type="button" class="adm-link danger" data-clear style="margin-right:auto">${esc(clearText)}</button>` : ''}
+        <button type="button" class="btn btn-sm btn-outline" data-no>Cancel</button>
+        <button type="submit" class="btn btn-sm btn-ink">${esc(ok)}</button>
+      </div>
+    </form>`;
+  const input = $('#pIn', wrap), form = $('form', wrap), hintEl = $('[data-hint]', wrap), last = document.activeElement;
+  const close = (v) => { wrap.classList.remove('show'); removeEventListener('keydown', key); setTimeout(() => wrap.remove(), 180); last?.focus?.(); resolve(v); };
+  const key = (e) => { if (e.key === 'Escape') close(null); };
+  form.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const err = check?.(input.value.trim());
+    if (err) { input.closest('.field').classList.add('invalid'); hintEl.innerHTML = `<span class="adm-red">${esc(err)}</span>`; input.focus(); return; }
+    close(input.value.trim());
+  });
+  input.addEventListener('input', () => { input.closest('.field').classList.remove('invalid'); hintEl.textContent = hint; });
+  wrap.addEventListener('click', (e) => { if (e.target === wrap || e.target.closest('[data-no]')) close(null); if (e.target.closest('[data-clear]')) close(''); });
+  addEventListener('keydown', key);
+  document.body.append(wrap);
+  requestAnimationFrame(() => wrap.classList.add('show'));
+  input.focus(); input.select();
+});
+
+/* 2547XXXXXXXX -> 0712 345 678 */
+const showPhone = (p) => /^254\d{9}$/.test(p || '') ? '0' + p.slice(3).replace(/(\d{3})(\d{3})(\d{3})/, '$1 $2 $3') : (p || '');
+const kePhone = (v) => { const m = String(v || '').replace(/\D/g, '').match(/^(?:254|0)?([17]\d{8})$/); return m ? '254' + m[1] : null; };
 
 /* In-page confirm dialog. Resolves true when confirmed. */
 const confirmUI = ({ title, text = '', ok = 'Confirm', danger = false }) => new Promise((resolve) => {

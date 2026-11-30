@@ -92,6 +92,10 @@ class InvoiceSendIn(BaseModel):
     amount: int | None = Field(None, ge=1, le=100_000_000)  # blank = the whole balance
     due_date: date | None = None  # blank = keep the current due date
     note: str = Field("", max_length=2000)
+    to: list[EmailStr] | None = Field(None, min_length=1, max_length=20)  # blank = the invoice's usual people
+    # Also store `to` as the client's emails: first one on the invoice and as the project's main contact,
+    # the rest as the project's other emails. For when a project's emails are out of date.
+    save_contacts: bool = False
 
 
 class DefaulterIn(BaseModel):
@@ -123,6 +127,7 @@ class InvoiceOut(InvoicePublic):
     default_note: str = ""
     defaulter: bool = False
     requested: int | None = None
+    recipients: list[str] = []
     project_code: str | None = None
 
 
@@ -375,3 +380,8 @@ class SmsOut(Out):
     error: str
     sent_by: str
     created_at: datetime
+
+
+class ClientPhoneIn(BaseModel):
+    email: EmailStr
+    phone: str = Field("", max_length=20)  # blank = remove the one you saved

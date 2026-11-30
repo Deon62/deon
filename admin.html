@@ -241,7 +241,10 @@
           <form class="adm-box form" id="smsForm" novalidate>
             <div class="adm-box-head"><h2>Send an SMS</h2></div>
             <p class="muted adm-small">Your own text to clients or any Kenyan mobile number.</p>
-            <div class="field"><label for="sms-to">To <span class="opt">(numbers, separated with commas or new lines)</span></label><textarea id="sms-to" name="to" style="min-height:64px" placeholder="0712 345 678, 0733 000 111"></textarea>
+            <div class="field"><label for="sms-find">To</label>
+              <div class="rcpt-wrap"><input id="sms-find" class="sms-find" autocomplete="off" placeholder="Find a client by name, email or number" role="combobox" aria-expanded="false" aria-controls="smsFindMenu" />
+                <ul class="dd-menu rcpt-suggest" id="smsFindMenu" role="listbox" hidden></ul></div>
+              <textarea aria-label="Phone numbers" id="sms-to" name="to" style="min-height:64px" placeholder="Numbers, separated with commas or new lines: 0712 345 678, 0733 000 111"></textarea>
               <div class="rcpt-quick"><span class="muted">Add</span><button type="button" class="adm-link" data-sms-add="owing">Clients who owe</button><button type="button" class="adm-link" data-sms-add="active">Active clients</button><button type="button" class="adm-link" data-sms-add="all">Everyone with a number</button></div>
               <p class="field-hint" id="smsToHint"></p></div>
             <div class="field"><label for="sms-msg">Message</label><textarea id="sms-msg" name="message" maxlength="640" placeholder="Hi {name}, the office is closed on Friday. Talk Monday. - Deon"></textarea><p class="field-hint" id="smsMsgHint">{name} becomes their first name.</p></div>
@@ -326,6 +329,9 @@
   <template id="sendTpl">
     <form class="form adm-inline" novalidate>
       <p class="adm-inline-title">Email the invoice <span class="muted">· ask for all of it or part now</span></p>
+      <div class="field"><label>To</label><div data-to></div>
+        <p class="field-hint">Remove anyone out of date, type an email, or start typing a client's name to pick them.</p></div>
+      <label class="toggle" data-save hidden><input type="checkbox" name="save_contacts" checked /> <span data-save-text>Save these as the client's emails, so reminders and updates go here too</span></label>
       <div class="form-row">
         <div class="field"><label>Ask for now</label><div class="prefix-input"><span>KES</span><input name="amount" type="number" min="1" step="1" inputmode="numeric" /></div>
           <p class="field-hint adm-quick" data-quick></p></div>
@@ -760,6 +766,9 @@
     };
     $('#moneySearch').addEventListener('input', (e) => { mQuery = e.target.value.trim().toLowerCase(); renderMoney(); });
     document.addEventListener('click', (e) => { const c = e.target.closest('[data-copy]'); if (c) copy(c.dataset.copy, 'Pay link copied'); });
+    /* People an invoice can go to (clients, their teams, quote requests). Loaded once, when first needed. */
+    let invoiceContactsP = null;
+    const invoiceContacts = () => (invoiceContactsP ||= A('/api/admin/invoices/contacts').catch(() => { invoiceContactsP = null; return []; }));
     /* Email the invoice, asking for all of the balance or only part of it now (e.g. half), by a date you pick. */
     const sendForm = (inv) => {
       const f = $('#sendTpl').content.firstElementChild.cloneNode(true);
@@ -779,15 +788,30 @@
           : `Asks for the full ${kes(inv.balance)} pending.`;
       };
       f.amount.addEventListener('input', sync); sync();
+      // Who it goes to: starts with the invoice's usual people, which you can change.
+      const usual = (inv.recipients || []).map((x) => x.toLowerCase()).sort().join();
+      const isChanged = () => to.emails().map((x) => x.toLowerCase()).sort().join() !== usual;
+      const to = emailPicker($('[data-to]', f), { initial: inv.recipients || [], contacts: invoiceContacts, onChange: () => {
+        $('[data-save]', f).hidden = !isChanged() || !to.emails().length;
+      } });
+      $('[data-save-text]', f).textContent = inv.project_code
+        ? `Save these as ${inv.client_name}'s emails on this invoice and project ${inv.project_code}, so reminders and updates go here too`
+        : `Save the first one as ${inv.client_name}'s email on this invoice, so reminders go there too`;
       f.addEventListener('submit', async (ev) => {
         ev.preventDefault();
         const amount = Math.round(Number(f.amount.value) || 0);
         if (amount < 1 || amount > inv.balance) { f.amount.closest('.field').classList.add('invalid'); return toast(`Enter between 1 and ${kes(inv.balance)}`); }
+        if (!to.typedOk()) return;
+        const emails = to.emails();
+        if (!emails.length) { $('[data-to]', f).closest('.field').classList.add('invalid'); return toast('Add at least one email'); }
+        const changed = isChanged(), save = changed && f.save_contacts.checked;
         const btn = f.querySelector('button[type=submit]'); btn.disabled = true;
         try {
           const r = await A(`/api/admin/invoices/${encodeURIComponent(inv.number)}/send`, { method: 'POST', body: {
-            amount, due_date: f.due_date.value || null, note: f.note.value.trim() } });
-          toast(`Sent ${kes(amount)} request to ${r.to.join(', ')}`); loadMoney();
+            amount, due_date: f.due_date.value || null, note: f.note.value.trim(), to: changed ? emails : null, save_contacts: save } });
+          toast(`Sent ${kes(amount)} request to ${r.to.join(', ')}${r.saved ? ' · emails saved' : ''}`);
+          if (r.saved) { invoiceContactsP = null; loadProjects(); }
+          loadMoney();
         } catch (err) { toast(err.message); btn.disabled = false; }
       });
       return f;
@@ -954,11 +978,11 @@
         + list.map((c) => `
         <div class="cl-row${clPicked.has(c.email) ? ' on' : ''}${c.defaulter ? ' is-defaulter' : ''}" data-email="${esc(c.email)}">
           ${mail ? `<input type="checkbox" value="${esc(c.email)}" aria-label="Select ${esc(c.name)}" ${clPicked.has(c.email) ? 'checked' : ''} />` : '<span></span>'}
-          <div class="adm-me"><span class="adm-avatar">${esc(c.name.slice(0, 1).toUpperCase())}</span><div><strong>${esc(c.name)}${c.company ? ` <span class="muted">· ${esc(c.company)}</span>` : ''}</strong><span>${esc(c.email)}${c.phone ? ' · ' + esc(c.phone) : ''}${c.team_of ? ` · on ${esc(c.team_of)}'s team` : ''}</span></div></div>
+          <div class="adm-me"><span class="adm-avatar">${esc(c.name.slice(0, 1).toUpperCase())}</span><div><strong>${esc(c.name)}${c.company ? ` <span class="muted">· ${esc(c.company)}</span>` : ''}</strong><span>${esc(c.email)}${c.phone ? ` · <span class="mono">${esc(showPhone(c.phone))}</span>` : ''}${c.team_of ? ` · on ${esc(c.team_of)}'s team` : ''}</span></div></div>
           <div class="cl-work">${clientWork(c)}</div>
           <div class="cl-money">${Admin.can('money') ? clientMoney(c) : ''}</div>
           <div class="cl-when"><span>${c.last_activity ? ago(c.last_activity) : '—'}</span><span class="muted">${c.last_emailed_at ? 'Emailed ' + ago(c.last_emailed_at) : 'Not emailed yet'}</span></div>
-          <div class="adm-actions">${mail ? '<button type="button" class="adm-link" data-act="mail">Email</button>' : ''}<button type="button" class="adm-link" data-act="copy">Copy email</button></div>
+          <div class="adm-actions">${mail ? '<button type="button" class="adm-link" data-act="mail">Email</button>' : ''}${Admin.can('clients') ? `<button type="button" class="adm-link" data-act="phone">${c.phone ? 'Edit phone' : 'Add phone'}</button>` : ''}<button type="button" class="adm-link" data-act="copy">Copy email</button></div>
         </div>`).join('')
         : empty(cQuery ? 'No clients match that search.' : cFilter === 'all' ? 'No clients yet. They show up here once they send a quote request, get a project or an invoice.' : 'Nobody here.');
       $('#clBar').hidden = !clPicked.size;
@@ -980,8 +1004,22 @@
       const btn = e.target.closest('button[data-act]'); if (!btn) return;
       const email = btn.closest('.cl-row').dataset.email;
       if (btn.dataset.act === 'copy') return copy(email, 'Email copied');
+      if (btn.dataset.act === 'phone') return editPhone(clients.find((c) => c.email === email));
       emailTo([email]);
     });
+    /* Add or change a client's phone. It's used for SMS before any number found on invoices, payments or quotes. */
+    const editPhone = async (c) => {
+      const v = await promptUI({ title: c.phone ? `Phone for ${c.name}` : `Add a phone for ${c.name}`, label: 'Mobile number', value: showPhone(c.phone),
+        placeholder: '0712 345 678', inputmode: 'tel', hint: 'Used for SMS reminders and messages.', allowClear: c.phone_saved, clearText: 'Remove saved number',
+        check: (x) => x && !kePhone(x) ? 'Enter a Kenyan mobile number, like 0712 345 678.' : '' });
+      if (v === null || (v && kePhone(v) === c.phone && c.phone_saved)) return;
+      try {
+        const r = await A('/api/admin/clients/phone', { method: 'PUT', body: { email: c.email, phone: v } });
+        Object.assign(c, { phone: r.phone, phone_saved: r.phone_saved });
+        toast(v ? `Saved ${showPhone(r.phone)} for ${c.name}` : r.phone ? `Removed. Using ${showPhone(r.phone)} found on their invoices` : 'Phone removed');
+        renderClients();
+      } catch (err) { toast(err.message); }
+    };
     $('#clClear').addEventListener('click', () => { clPicked.clear(); renderClients(); });
     $('#clEmail').addEventListener('click', () => { emailTo([...clPicked]); clPicked.clear(); });
 
@@ -1185,7 +1223,6 @@
 
     /* ── SMS ── */
     const SMS_PHONE = (v) => { const d = String(v || '').replace(/\D/g, ''); const m = d.match(/^(?:254|0)?([17]\d{8})$/); return m ? '254' + m[1] : null; };
-    const showPhone = (p) => p ? '0' + p.slice(3).replace(/(\d{3})(\d{3})(\d{3})/, '$1 $2 $3') : '';
     /* Billed parts: 160 characters (153 each when split), or 70 (67) if it has emoji or other special characters. */
     const smsParts = (t) => { const uni = /[^\x00-\x7F£¥èéùìòÇØøÅåÄÖÑÜ§äöñüà€]/.test(t), one = uni ? 70 : 160, many = uni ? 67 : 153; return t.length <= one ? 1 : Math.ceil(t.length / many); };
     const partsText = (t) => { const n = smsParts(t); return `${t.length} characters · ${n} SMS${n > 1 ? ' each' : ''}`; };
@@ -1264,6 +1301,25 @@
       $('#smsMsgHint').textContent = t.trim() ? `{name} becomes their first name · ${partsText(t)}` : '{name} becomes their first name.';
     };
     sf.addEventListener('input', syncSmsForm);
+    /* Pick clients by name: their saved (or found) number is added to the list. */
+    const sFind = $('#sms-find'), sMenu = $('#smsFindMenu');
+    let sHits = [], sAt = 0;
+    const drawFind = () => {
+      const q = sFind.value.trim().toLowerCase(), have = new Set(parseNumbers().map(SMS_PHONE).filter(Boolean)), digits = q.replace(/\D/g, '');
+      sHits = q ? smsContacts.filter((c) => !have.has(c.phone) && (match(q, c.name, c.email) || (digits.length > 2 && (c.phone.includes(digits) || showPhone(c.phone).replace(/\s/g, '').includes(digits))))).slice(0, 7) : [];
+      sAt = Math.min(sAt, Math.max(0, sHits.length - 1));
+      sMenu.hidden = !sHits.length; sFind.setAttribute('aria-expanded', String(!sMenu.hidden));
+      sMenu.innerHTML = sHits.map((c, i) => `<li role="option" data-i="${i}" class="${i === sAt ? 'focus' : ''}"><span>${esc(c.name)} <em class="muted">${esc(c.email)}</em></span><em class="mono">${esc(showPhone(c.phone))}</em></li>`).join('');
+    };
+    const pickFind = (i) => { const c = sHits[i]; if (!c) return; sf.to.value = [...parseNumbers(), showPhone(c.phone)].join(', '); sFind.value = ''; sAt = 0; drawFind(); syncSmsForm(); sFind.focus(); };
+    sFind.addEventListener('input', () => { sAt = 0; drawFind(); });
+    sFind.addEventListener('keydown', (e) => {
+      if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && sHits.length) { e.preventDefault(); sAt = (sAt + (e.key === 'ArrowDown' ? 1 : -1) + sHits.length) % sHits.length; drawFind(); }
+      else if (e.key === 'Enter') { e.preventDefault(); if (sHits.length) pickFind(sAt); else if (SMS_PHONE(sFind.value)) { sf.to.value = [...parseNumbers(), sFind.value.trim()].join(', '); sFind.value = ''; syncSmsForm(); } }
+      else if (e.key === 'Escape') sMenu.hidden = true;
+    });
+    sFind.addEventListener('blur', () => setTimeout(() => { sMenu.hidden = true; }, 150));
+    sMenu.addEventListener('mousedown', (e) => { const li = e.target.closest('li'); if (li) { e.preventDefault(); pickFind(Number(li.dataset.i)); } });
     document.addEventListener('click', (e) => {
       const b = e.target.closest('[data-sms-add]'); if (!b) return;
       const k = b.dataset.smsAdd, have = new Set(parseNumbers().map(SMS_PHONE).filter(Boolean));

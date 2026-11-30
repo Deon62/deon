@@ -272,3 +272,14 @@ class Sms(Base):
     message_id: Mapped[str] = mapped_column(String(64), default="")  # Celcom's id, for delivery reports
     sent_by: Mapped[str] = mapped_column(String(120), default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class ClientInfo(Base):
+    """Details you've set for a client yourself (by email), which beat what's found on invoices and quotes."""
+
+    __tablename__ = "client_info"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    email: Mapped[str] = mapped_column(String(200), unique=True, index=True)  # lower-case
+    phone: Mapped[str] = mapped_column(String(20), default="")  # 2547XXXXXXXX
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, onupdate=now)
