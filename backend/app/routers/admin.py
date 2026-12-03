@@ -28,6 +28,7 @@ from ..schemas import (
     MessageIn,
     PaymentOut,
     PaymentReminderIn,
+    VoidPaymentIn,
     ProjectIn,
     ProjectOut,
     ProjectPatch,
@@ -408,6 +409,22 @@ def delete_invoice(number: str, db: Session = Depends(get_db)) -> None:
 @router.get("/payments", response_model=list[PaymentOut])
 def list_payments(db: Session = Depends(get_db)):
     return db.scalars(select(Payment).order_by(Payment.created_at.desc()).limit(200)).all()
+
+
+@router.post("/payments/{reference}/void", response_model=PaymentOut)
+def void_payment(reference: str, body: VoidPaymentIn, request: Request, db: Session = Depends(get_db)):
+    """Undo a payment recorded by mistake (e.g. the same one twice). It stays in the list as voided,
+    stops counting towards its invoice, so the pending amount goes back up, and its receipt link stops working."""
+    p = db.scalar(select(Payment).where(Payment.reference == reference))
+    if not p:
+        raise HTTPException(404, "Payment not found.")
+    if p.status != "success":
+        raise HTTPException(409, "Only a paid payment can be voided.")
+    who = getattr(request.state, "actor", None)
+    note = f"Voided by {who.name if who else 'admin'} on {datetime.now(timezone.utc):%d %b %Y}"
+    p.status, p.message = "void", (note + (f": {body.reason.strip()}" if body.reason.strip() else ""))[:300]
+    db.commit()
+    return p
 
 
 # ── Projects ────────────────────────────────────────────────────────────

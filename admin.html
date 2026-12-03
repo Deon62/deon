@@ -1204,18 +1204,34 @@
 
     /* ── Payments ── */
     let payments = [], payF = 'all';
-    const PSTATUS = { success: 'Paid', pending: 'Pending', failed: 'Failed' };
+    const PSTATUS = { success: 'Paid', pending: 'Pending', failed: 'Failed', void: 'Voided' };
     const payFilter = dropdown($('#payFilter'), { label: 'Status', value: 'all', options: [{ value: 'all', label: 'All' }], onChange: (v) => { payF = v; renderPayments(); } });
     const renderPayments = () => {
       payFilter.update([{ value: 'all', label: 'All', count: payments.length }, ...Object.entries(PSTATUS).map(([k, v]) => ({ value: k, label: v, count: payments.filter((p) => p.status === k).length }))]);
       const list = payments.filter((p) => payF === 'all' || p.status === payF);
-      $('#paymentList').innerHTML = list.length ? `<div class="adm-thead"><span>Date</span><span>Client</span><span>Amount</span><span>Status</span><span>Reference</span></div>` + list.map((p) => `
+      $('#paymentList').innerHTML = list.length ? `<div class="adm-thead"><span>Date</span><span>Client</span><span>Amount</span><span>Status</span><span>Reference</span><span></span></div>` + list.map((p) => `
         <div><span class="muted">${fmtDateTime(p.paid_at || p.created_at)}</span>
-        <span><strong>${esc(p.name)}</strong><br><span class="muted">${esc(p.description)}</span></span>
-        <span>${kes(p.amount)}</span>
+        <span><strong>${esc(p.name)}</strong><br><span class="muted">${esc(p.description)}</span>${p.status === 'void' && p.message ? `<br><span class="muted adm-small">${esc(p.message)}</span>` : ''}</span>
+        <span>${p.status === 'void' ? `<s class="muted">${kes(p.amount)}</s>` : kes(p.amount)}</span>
         <span class="adm-tag ${p.status}">${PSTATUS[p.status] || 'Pending'}</span>
-        <span class="mono">${esc(p.method)}${p.mpesa_code ? ' · ' + esc(p.mpesa_code) : ''}</span></div>`).join('') : empty('No payments here yet.');
+        <span class="mono">${esc(p.method)}${p.mpesa_code ? ' · ' + esc(p.mpesa_code) : ''}</span>
+        <span class="adm-right">${p.status === 'success' ? `<button class="adm-link danger" data-void="${esc(p.reference)}">Void</button>` : ''}</span></div>`).join('') : empty('No payments here yet.');
     };
+    /* Undo a payment recorded by mistake (e.g. entered twice): it stays listed as voided and the invoice's pending amount goes back up. */
+    $('#paymentList').addEventListener('click', async (e) => {
+      const b = e.target.closest('[data-void]');
+      if (!b) return;
+      const p = payments.find((x) => x.reference === b.dataset.void);
+      if (!p || !await confirmUI({ title: `Void ${kes(p.amount)} from ${p.name}?`,
+        text: `For a payment recorded by mistake, like the same one entered twice. ${esc(p.description)} stops counting it, so the pending amount goes back up by ${kes(p.amount)}${p.receipt_number ? ` and receipt ${esc(p.receipt_number)} stops working` : ''}. It stays in this list as voided. This doesn't refund any money.`,
+        ok: 'Void payment', danger: true })) return;
+      b.disabled = true;
+      try {
+        await A(`/api/admin/payments/${encodeURIComponent(p.reference)}/void`, { method: 'POST', body: { reason: '' } });
+        toast(`Voided ${kes(p.amount)}`); loadPayments();
+        if (typeof loadMoney === 'function') loadMoney();
+      } catch (err) { toast(err.message); b.disabled = false; }
+    });
     const loadPayments = async () => {
       payments = await A('/api/admin/payments').catch((e) => (toast(e.message), []));
       renderPayments();

@@ -112,6 +112,10 @@ class ManualPaymentIn(BaseModel):
     send_receipt: bool = True
 
 
+class VoidPaymentIn(BaseModel):
+    reason: str = Field("", max_length=200)
+
+
 class InvoiceOut(InvoicePublic):
     client_name: str
     client_company: str

@@ -124,7 +124,7 @@ async def start_payment(body: PaymentIn, db: Session = Depends(get_db)):
 
 def mark_success(db: Session, p: Payment, mpesa_code: str, bg: BackgroundTasks, email_client: bool = True,
                  notify_admin: bool = True) -> None:
-    if p.status == "success":
+    if p.status in ("success", "void"):  # a voided payment stays void, even if a late callback arrives
         return
     p.status = "success"
     p.message = ""

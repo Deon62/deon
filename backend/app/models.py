@@ -196,7 +196,7 @@ class Payment(Base):
     name: Mapped[str] = mapped_column(String(120))
     email: Mapped[str] = mapped_column(String(200))
     description: Mapped[str] = mapped_column(String(200))
-    status: Mapped[str] = mapped_column(String(12), default="pending")  # pending, success, failed
+    status: Mapped[str] = mapped_column(String(12), default="pending")  # pending, success, failed, void (recorded by mistake)
     method: Mapped[str] = mapped_column(String(40), default="M-Pesa", server_default="M-Pesa")  # or Cash, Bank transfer
     message: Mapped[str] = mapped_column(String(300), default="")
     payhero_reference: Mapped[str] = mapped_column(String(64), default="", index=True)
